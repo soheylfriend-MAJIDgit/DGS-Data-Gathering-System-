@@ -133,3 +133,53 @@ def test_is_public_ip(ip_str: str, expected: bool):
 def test_validate_public_url_blocks_ssrf(bad_url: str):
     with pytest.raises(SSRFBlockedError):
         validate_public_url(bad_url)
+
+
+def test_default_storage_folder_and_diagnostics_hint(tmp_path, monkeypatch):
+    from pathlib import Path
+    import dgs.config as cfg_mod
+    from dgs.diagnostics import DiagnosticsLogger
+    from dgs.storage import list_dgs_archives
+
+    assert cfg_mod.DEFAULT_STORAGE_SUBFOLDER == "4-DGS(Data-Gathering-System)"
+    monkeypatch.delenv("DGS_STORAGE_ROOT", raising=False)
+    monkeypatch.delenv("DGS_WORK_ROOT", raising=False)
+    monkeypatch.delenv("DGS_DRIVE_SUBFOLDER", raising=False)
+    monkeypatch.setattr(cfg_mod, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(cfg_mod, "is_colab_environment", lambda: False)
+
+    local_cfg = cfg_mod.init_storage_config(auto_mount_drive=False)
+    assert local_cfg.storage_root == tmp_path / "data" / "4-DGS(Data-Gathering-System)"
+    assert local_cfg.storage_root.is_dir()
+
+    # بررسی مسیر نمایشی گزارش عیب‌یابی وقتی Google Drive متصل است
+    fake_drive_root = tmp_path / "drive" / "MyDrive" / "4-DGS(Data-Gathering-System)"
+    fake_drive_root.mkdir(parents=True, exist_ok=True)
+    drive_cfg = cfg_mod.StorageConfig(
+        in_colab=True,
+        drive_mounted=True,
+        storage_root=fake_drive_root,
+        local_work_root=tmp_path / "work",
+        private_root=fake_drive_root / ".telegram_cloud_archiver",
+        session_local_base=tmp_path / "work" / "sess",
+        session_drive_file=fake_drive_root / ".telegram_cloud_archiver" / "telegram_session.session",
+    )
+    diag = DiagnosticsLogger(drive_cfg)
+    assert diag.drive_hint_path == "MyDrive/4-DGS(Data-Gathering-System)/DGS_Logs/latest_diagnostics.json"
+
+    # DGS_Logs نباید به‌عنوان پوشه آرشیو نمایش داده شود
+    (fake_drive_root / "DGS_Logs").mkdir(exist_ok=True)
+    assert list_dgs_archives(fake_drive_root) == []
+
+    # جلوگیری از path traversal در DGS_DRIVE_SUBFOLDER
+    monkeypatch.setenv("DGS_DRIVE_SUBFOLDER", "../escape")
+    with pytest.raises(ValueError):
+        cfg_mod.init_storage_config(auto_mount_drive=False)
+
+    # override مستقیم با DGS_STORAGE_ROOT
+    monkeypatch.delenv("DGS_DRIVE_SUBFOLDER", raising=False)
+    custom = tmp_path / "custom_root"
+    monkeypatch.setenv("DGS_STORAGE_ROOT", str(custom))
+    c_cfg = cfg_mod.init_storage_config(auto_mount_drive=False)
+    assert c_cfg.storage_root == Path(custom).resolve()
+

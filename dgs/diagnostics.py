@@ -108,7 +108,12 @@ class DiagnosticsLogger:
     @property
     def drive_hint_path(self) -> str:
         if self.config.drive_mounted:
-            return f"MyDrive/{LOG_DIR_NAME}/latest_diagnostics.json"
+            parts = self.config.storage_root.parts
+            if "MyDrive" in parts:
+                idx = parts.index("MyDrive")
+                rel = "/".join(parts[idx:])
+                return f"{rel}/{LOG_DIR_NAME}/latest_diagnostics.json"
+            return f"MyDrive/{self.config.storage_root.name}/{LOG_DIR_NAME}/latest_diagnostics.json"
         return str(self.latest_json_path)
 
     def _rotate_if_needed(self) -> None:

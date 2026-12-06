@@ -48,7 +48,7 @@ def list_dgs_archives(storage_root: Path, max_folders: int = 40) -> list[dict[st
     for entry in entries:
         if len(archives) >= max_folders:
             break
-        if entry.name.startswith(".") or not entry.is_dir():
+        if entry.name.startswith(".") or entry.name == "DGS_Logs" or not entry.is_dir():
             continue
 
         tg_state = entry / "archiver_state.json"
