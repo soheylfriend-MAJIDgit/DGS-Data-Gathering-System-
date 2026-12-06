@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import importlib.metadata
 import importlib.util
 import subprocess
 import sys
@@ -32,8 +33,8 @@ def ensure_dependencies() -> None:
 
     if not needed:
         try:
-            import gradio as gr  # type: ignore
-            major = int(str(gr.__version__).split(".")[0])
+            ver = importlib.metadata.version("gradio")
+            major = int(str(ver).split(".")[0])
             if major != 5:
                 needed = True
         except Exception:
@@ -45,6 +46,7 @@ def ensure_dependencies() -> None:
             [sys.executable, "-m", "pip", "install", "-q", "-r", str(REQ_FILE)],
             check=True,
         )
+        importlib.invalidate_caches()
         print("[DGS] وابستگی‌ها با موفقیت نصب شدند.", flush=True)
 
 
