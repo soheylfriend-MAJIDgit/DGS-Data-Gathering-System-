@@ -82,9 +82,9 @@ def list_dgs_archives(storage_root: Path, max_folders: int = 40) -> list[dict[st
                 try:
                     payload = json.loads(sf.read_text(encoding="utf-8"))
                     st = str(payload.get("status") or "")
-                    if st in {"archiving", "analyzing", "downloading", "paused", "error"}:
+                    if st in {"archiving", "analyzing", "downloading", "paused", "error", "failed", "completed_with_errors"}:
                         resume_available = True
-                        status_label = "نیمه‌تمام (قابل ادامه)"
+                        status_label = "نیمه‌تمام / دارای خطا (قابل ادامه)" if st in {"failed", "completed_with_errors"} else "نیمه‌تمام (قابل ادامه)"
                     elif st == "completed" and not resume_available:
                         status_label = "تکمیل‌شده"
                     ts = str(payload.get("updated_at") or "")

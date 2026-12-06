@@ -176,3 +176,44 @@ def test_api_filtered_selection_and_strict_extension_download(tmp_path: Path):
     assert r_dl.status_code == 422
     assert "همخوانی ندارند" in r_dl.json()["detail"]
 
+
+def test_diagnostics_drive_logging_and_txt_export_redaction(tmp_path: Path):
+    client = _make_client(tmp_path)
+    sample = (
+        "https://example.com/ok1.pdf\n"
+        "https://example.com/secret.pdf?token=TOP_SECRET_999&page=1\n"
+        "https://example.com/skip.jpg\n"
+    )
+    client.post("/api/links/extract", json={"text": sample, "folder_name": "DiagTest"})
+    client.patch("/api/links/selection", json={"mode": "all", "extension_filter": ".pdf"})
+
+    # خروجی TXT فقط انتخاب‌شده‌ها (سانسورشده)
+    r_txt = client.get("/api/links/export/txt?only_selected=true")
+    assert r_txt.status_code == 200
+    lines = [ln for ln in r_txt.text.splitlines() if ln.strip()]
+    assert len(lines) == 2
+    assert "https://example.com/ok1.pdf" in lines
+    assert "TOP_SECRET_999" not in r_txt.text
+    assert "REDACTED" in r_txt.text
+
+    # بررسی فایل‌های خودکار DGS_Logs روی مسیر ذخیره‌سازی (Drive)
+    r_flush = client.post("/api/diagnostics/flush")
+    assert r_flush.status_code == 200
+    logs_dir = tmp_path / "drive" / "DGS_Logs"
+    jfile = logs_dir / "latest_diagnostics.json"
+    tfile = logs_dir / "latest_diagnostics.txt"
+    efile = logs_dir / "dgs_events.log.txt"
+    assert jfile.exists() and tfile.exists() and efile.exists()
+
+    # هیچ توکن حساسی نباید در فایل‌های لاگ ذخیره شده باشد
+    for p in (jfile, tfile, efile):
+        assert "TOP_SECRET_999" not in p.read_text(encoding="utf-8")
+
+    # دانلود TXT و JSON تشخیصی
+    assert client.get("/api/diagnostics/download?fmt=txt").status_code == 200
+    rj = client.get("/api/diagnostics/download?fmt=json")
+    assert rj.status_code == 200
+    assert rj.json()["schema"] == "dgs-diagnostics/v1"
+    assert client.get("/api/diagnostics/status").json()["latest_json_exists"] is True
+
+

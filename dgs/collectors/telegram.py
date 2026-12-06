@@ -136,8 +136,9 @@ class AsyncLoopThread:
 class TelegramArchiver:
     """موتور کامل آرشیو کانال تلگرام با قابلیت ادامه کار پس از قطع Colab."""
 
-    def __init__(self, config: StorageConfig) -> None:
+    def __init__(self, config: StorageConfig, diagnostics: Any = None) -> None:
         self.config = config
+        self.diagnostics = diagnostics
         self.loop_thread = AsyncLoopThread()
         self.lock = threading.RLock()
         self.logs: deque[str] = deque(maxlen=500)
@@ -211,6 +212,11 @@ class TelegramArchiver:
                     file.write(line + "\n")
                     if detail:
                         file.write(redact_text_secrets(detail).rstrip() + "\n")
+            except Exception:
+                pass
+        if self.diagnostics is not None:
+            try:
+                self.diagnostics.record_event("telegram", level, safe_msg)
             except Exception:
                 pass
 

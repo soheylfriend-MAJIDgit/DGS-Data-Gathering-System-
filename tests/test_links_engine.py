@@ -505,3 +505,41 @@ def test_filtered_bulk_selection_and_strict_pdf_download_guard(tmp_path: Path, t
     with pytest.raises(ValueError, match="همخوانی ندارند"):
         collector.start_download(selected_extensions=["pdf"], enforce_extension_filter=True)
 
+
+def test_domain_circuit_breaker_and_all_failed_status(tmp_path: Path):
+    """اگر اتصال به یک دامنه پشت‌سرهم خطای اتصال بدهد، Fast-Fail فعال شود و وضعیت failed ثبت گردد."""
+    import json
+    from dgs.diagnostics import DiagnosticsLogger
+
+    cfg = _make_config(tmp_path)
+    diag = DiagnosticsLogger(cfg)
+    # استفاده از یک پورت بسته‌ی محلی (یا DNS خطا) برای شبیه‌سازی ConnectError سریع
+    def _fail_dns(url: str) -> list[str]:
+        from dgs.security import DNSResolutionError
+        raise DNSResolutionError("نام دامنه قابل شناسایی نیست (تست)")
+
+    collector = LinkCollector(cfg, ssrf_validator=_fail_dns, diagnostics=diag)
+    collector.domain_fail_fast_threshold = 2
+
+    urls = "\n".join(f"https://blocked.example.ir/file_{i}.pdf" for i in range(6))
+    collector.extract_text(urls, folder_name="BreakerTest")
+    collector.apply_filter_selection(["pdf"])
+    collector.start_download(concurrency=1)
+    _wait_idle(collector)
+
+    snap = collector.snapshot()
+    assert snap["run_stats"]["downloaded"] == 0
+    assert snap["run_stats"]["errors"] == 6
+    assert "blocked.example.ir" in snap["unreachable_domains"]
+    # نباید پیام گمراه‌کننده «با موفقیت کامل شد» ثبت شود و باید قابل ادامه بماند
+    assert "ناموفق" in snap["status"]
+    assert snap["resume"] is not None
+    assert snap["resume"]["status"] == "failed"
+
+    # بررسی ثبت گزارش خودکار در DGS_Logs و تفکیک fast_failed
+    report = json.loads((cfg.storage_root / "DGS_Logs" / "latest_diagnostics.json").read_text(encoding="utf-8"))
+    dom_entry = next(d for d in report["domain_summary"] if d["domain"] == "blocked.example.ir")
+    assert dom_entry["error_count"] == 6
+    assert dom_entry["fast_failed_count"] == 4
+
+

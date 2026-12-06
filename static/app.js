@@ -769,6 +769,16 @@
     updateStageStrip('[data-lk-stage]', s.stage);
 
     $('lk-status-text').textContent = s.status;
+    const unrList = s.unreachable_domains || [];
+    const unrBanner = $('lk-unreachable-banner');
+    if (unrList.length > 0) {
+      $('lk-unreachable-text').textContent =
+        `دامنه ${unrList.join('، ')} از IP این سرور پاسخ نداد (احتمالاً در Google Colab مسدود است). ` +
+        'برای دانلود با اینترنت ایران، فایل TXT لینک‌های انتخاب‌شده را دریافت کنید.';
+      unrBanner.classList.remove('hidden');
+    } else {
+      unrBanner.classList.add('hidden');
+    }
     $('lk-progress-label').textContent = s.analyzing
       ? 'پیشرفت تحلیل لینک‌ها'
       : s.downloading
@@ -1747,7 +1757,30 @@
     document.querySelectorAll('[data-lk-tab]').forEach((b) => {
       b.addEventListener('click', () => switchLkTab(b.dataset.lkTab));
     });
+    async function flushDiagnostics(targetNoticeId) {
+      try {
+        const res = await apiFetch('/api/diagnostics/flush', { method: 'POST' });
+        if (targetNoticeId === 'ov-diag-notice') {
+          $('ov-diag-notice').textContent =
+            `${res.message} (${faDigits(res.issues_count)} خطای ثبت‌شده در ${faDigits(res.domain_count)} دامنه).`;
+        } else {
+          setNotice(targetNoticeId, res.message, 'success');
+        }
+        if (res.status && res.status.display_path) {
+          $('ov-diag-path').textContent = res.status.display_path;
+        }
+      } catch (err) {
+        if (targetNoticeId === 'ov-diag-notice') {
+          $('ov-diag-notice').textContent = `خطا در ذخیره لاگ: ${err.message}`;
+        } else {
+          setNotice(targetNoticeId, `خطا در ذخیره لاگ: ${err.message}`, 'danger');
+        }
+      }
+    }
+
     $('btn-refresh-archives').addEventListener('click', refreshArchives);
+    $('btn-diag-flush').addEventListener('click', () => flushDiagnostics('ov-diag-notice'));
+    $('lk-btn-diag-flush').addEventListener('click', () => flushDiagnostics('lk-notice'));
 
     bindTelegramEvents();
     bindLinksEvents();
@@ -1760,6 +1793,9 @@
       badge.classList.toggle('drive-on', Boolean(ov.drive_mounted));
       badge.title = ov.storage_root || '';
       $('ov-storage-root').textContent = ov.storage_root || '—';
+      if (ov.diagnostics && ov.diagnostics.display_path) {
+        $('ov-diag-path').textContent = ov.diagnostics.display_path;
+      }
 
       if (ov.telegram && ov.telegram.folder_name) $('tg-folder').value = ov.telegram.folder_name;
       if (ov.links && ov.links.folder_name) $('lk-folder').value = ov.links.folder_name;

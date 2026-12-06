@@ -13,17 +13,19 @@ DGS — سیستم یکپارچه جمع‌آوری داده (Data Gathering Sys
 from __future__ import annotations
 
 import argparse
+import json
 import socket
 import threading
 import time
+import traceback
 from pathlib import Path
 from typing import Any
 
 import httpx
 import uvicorn
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -31,6 +33,7 @@ from dgs import __app_name__, __version__
 from dgs.collectors.links import LinkCollector
 from dgs.collectors.telegram import TelegramArchiver
 from dgs.config import StorageConfig, init_storage_config, is_colab_environment
+from dgs.diagnostics import DiagnosticsLogger
 from dgs.gradio_bridge import (
     get_colab_proxy_url,
     mount_gradio_if_available,
@@ -144,8 +147,9 @@ def create_app(
     ssrf_validator: Any = None,
 ) -> FastAPI:
     cfg = storage_config or init_storage_config(auto_mount_drive=auto_mount_drive)
-    telegram = TelegramArchiver(cfg)
-    links = LinkCollector(cfg, ssrf_validator=ssrf_validator)
+    diagnostics = DiagnosticsLogger(cfg)
+    telegram = TelegramArchiver(cfg, diagnostics=diagnostics)
+    links = LinkCollector(cfg, ssrf_validator=ssrf_validator, diagnostics=diagnostics)
 
     api = FastAPI(
         title=__app_name__,
@@ -164,8 +168,28 @@ def create_app(
 
     # ذخیره نمونه‌ها روی state برای دسترسی در تست‌ها
     api.state.config = cfg
+    api.state.diagnostics = diagnostics
     api.state.telegram = telegram
     api.state.links = links
+
+    diagnostics.write_snapshot(telegram=telegram, links=links, reason="startup")
+
+    @api.exception_handler(Exception)
+    async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+        tb_tail = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)[-6:])
+        diagnostics.record_api_error(
+            method=request.method,
+            path=request.url.path,
+            status_code=500,
+            exc_type=type(exc).__name__,
+            message=str(exc),
+            traceback_tail=tb_tail,
+        )
+        diagnostics.write_snapshot(telegram=telegram, links=links, reason="api_500")
+        return JSONResponse(
+            status_code=500,
+            content={"detail": redact_text_secrets(f"خطای داخلی سرور ثبت شد: {exc}")},
+        )
 
     def _safe_error(exc: Exception, status_code: int = 400) -> HTTPException:
         return HTTPException(status_code=status_code, detail=redact_text_secrets(str(exc)))
@@ -180,6 +204,7 @@ def create_app(
             "storage_root": str(cfg.storage_root),
             "extension_choices": [{"label": lbl, "value": val} for lbl, val in COMMON_EXTENSION_CHOICES],
             "archives": list_dgs_archives(cfg.storage_root),
+            "diagnostics": diagnostics.status_summary(),
             "telegram": telegram.snapshot(),
             "links": links.snapshot(),
         }
@@ -515,6 +540,56 @@ def create_app(
             },
         )
 
+    @api.get("/api/links/export/txt")
+    def lk_export_txt(only_selected: bool = Query(default=True)) -> Response:
+        data = links.export_txt(only_selected=only_selected)
+        suffix = "selected_links" if only_selected else "all_links"
+        return Response(
+            content=data,
+            media_type="text/plain; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{links.folder_name}_{suffix}.txt"'
+            },
+        )
+
+    @api.get("/api/diagnostics/status")
+    def diag_status() -> dict[str, Any]:
+        return diagnostics.status_summary()
+
+    @api.post("/api/diagnostics/flush")
+    def diag_flush() -> dict[str, Any]:
+        folder_copy = links.base if (links.base and links.base.exists()) else None
+        report = diagnostics.write_snapshot(
+            telegram=telegram,
+            links=links,
+            reason="manual_button",
+            folder_copy_dir=folder_copy,
+        )
+        return {
+            "message": f"گزارش عیب‌یابی با موفقیت در «{diagnostics.drive_hint_path}» (بدون اطلاعات محرمانه) ذخیره شد.",
+            "status": diagnostics.status_summary(),
+            "generated_at": report["generated_at"],
+            "domain_count": len(report.get("domain_summary") or []),
+            "issues_count": len(report.get("recent_issues") or []),
+        }
+
+    @api.get("/api/diagnostics/download")
+    def diag_download(fmt: str = Query(default="txt")) -> Response:
+        report = diagnostics.write_snapshot(telegram=telegram, links=links, reason="manual_download")
+        if fmt.lower() == "json":
+            payload = json.dumps(report, ensure_ascii=False, indent=2).encode("utf-8")
+            return Response(
+                content=payload,
+                media_type="application/json; charset=utf-8",
+                headers={"Content-Disposition": 'attachment; filename="dgs_diagnostics.json"'},
+            )
+        txt = diagnostics.format_text_report(report).encode("utf-8")
+        return Response(
+            content=txt,
+            media_type="text/plain; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="dgs_diagnostics.txt"'},
+        )
+
     @api.get("/api/links/export/downloads")
     def lk_export_downloads() -> FileResponse:
         if not links.download_report_path or not links.download_report_path.exists():
@@ -668,6 +743,11 @@ def launch_server(
         try:
             fastapi_app.state.telegram.sync_to_drive()
             fastapi_app.state.links.sync_to_drive()
+            fastapi_app.state.diagnostics.write_snapshot(
+                telegram=fastapi_app.state.telegram,
+                links=fastapi_app.state.links,
+                reason="shutdown",
+            )
         except Exception:
             pass
         server.should_exit = True

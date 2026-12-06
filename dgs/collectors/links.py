@@ -174,19 +174,26 @@ def _parse_content_range(header: str | None) -> tuple[int | None, int | None]:
 class LinkCollector:
     """موتور کامل استخراج، تحلیل و دانلود لینک‌ها با SQLite نسخه‌دار و ذخیره روی Drive."""
 
+    DOMAIN_FAIL_FAST_THRESHOLD = 5
+
     def __init__(
         self,
         config: StorageConfig,
         default_folder: str = "Link_Archive",
         ssrf_validator: Callable[[str], list[str]] | None = None,
+        diagnostics: Any = None,
     ) -> None:
         self.config = config
         # تزریق وابستگی فقط برای تست‌های واحد محلی است و هیچ گزینه‌ای در UI یا API ندارد.
         self._ssrf_validator = ssrf_validator or validate_public_url
+        self.diagnostics = diagnostics
+        self.domain_fail_fast_threshold = self.DOMAIN_FAIL_FAST_THRESHOLD
 
         self.lock = threading.RLock()
         self.db_lock = threading.RLock()
         self.logs: deque[str] = deque(maxlen=600)
+        self._domain_conn_failures: dict[str, int] = {}
+        self._unreachable_domains: set[str] = set()
 
         self.folder_name = safe_folder_name(default_folder, fallback="Link_Archive")
         self.base: Path | None = None
@@ -268,6 +275,99 @@ class LinkCollector:
                     fh.write(line + "\n")
             except Exception:
                 pass
+        if self.diagnostics is not None:
+            try:
+                self.diagnostics.record_event("links", level, safe_msg)
+            except Exception:
+                pass
+
+    def _reset_domain_health(self) -> None:
+        with self.lock:
+            self._domain_conn_failures.clear()
+            self._unreachable_domains.clear()
+
+    def _is_domain_unreachable(self, domain: str) -> bool:
+        dom = (domain or "").strip().lower()
+        if not dom:
+            return False
+        with self.lock:
+            return dom in self._unreachable_domains
+
+    def _mark_domain_ok(self, domain: str, elapsed_ms: int | None = None) -> None:
+        dom = (domain or "").strip().lower()
+        if not dom:
+            return
+        with self.lock:
+            self._domain_conn_failures.pop(dom, None)
+            self._unreachable_domains.discard(dom)
+        if self.diagnostics is not None:
+            try:
+                self.diagnostics.record_domain_success(dom, elapsed_ms=elapsed_ms)
+            except Exception:
+                pass
+
+    def _mark_domain_conn_failure(self, domain: str) -> bool:
+        """ثبت خطای متوالی اتصال TCP/DNS؛ اگر به آستانه Fast-Fail رسید True برمی‌گرداند."""
+        dom = (domain or "").strip().lower()
+        if not dom or self.domain_fail_fast_threshold <= 0:
+            return False
+        tripped = False
+        with self.lock:
+            cnt = self._domain_conn_failures.get(dom, 0) + 1
+            self._domain_conn_failures[dom] = cnt
+            if cnt >= self.domain_fail_fast_threshold and dom not in self._unreachable_domains:
+                self._unreachable_domains.add(dom)
+                tripped = True
+        if tripped:
+            self.add_log(
+                f"Domain circuit-breaker tripped: {dom} unreachable after {self.domain_fail_fast_threshold} "
+                "consecutive connect timeouts/failures; remaining links on this host will fast-fail in this run.",
+                "WARN",
+            )
+        return tripped
+
+    def _record_diag_issue(
+        self,
+        *,
+        stage: str,
+        exc_type: str,
+        message: str,
+        domain: str = "",
+        url: str = "",
+        link_id: int | None = None,
+        status_code: int | None = None,
+        elapsed_ms: int | None = None,
+        fast_failed: bool = False,
+    ) -> None:
+        if self.diagnostics is None:
+            return
+        try:
+            self.diagnostics.record_issue(
+                module="links",
+                stage=stage,
+                exc_type=exc_type,
+                message=message,
+                domain=domain,
+                url=url,
+                link_id=link_id,
+                status_code=status_code,
+                elapsed_ms=elapsed_ms,
+                fast_failed=fast_failed,
+            )
+        except Exception:
+            pass
+
+    def _flush_diagnostics(self, reason: str) -> None:
+        if self.diagnostics is None:
+            return
+        try:
+            self.diagnostics.write_snapshot(
+                links=self,
+                reason=reason,
+                folder_copy_dir=self.base if (self.base and self.base.exists()) else None,
+            )
+        except Exception:
+            pass
 
     def set_status(self, text: str) -> None:
         with self.lock:
@@ -472,7 +572,7 @@ class LinkCollector:
                     self.extraction_stats.update(payload["extraction_stats"])
                 if payload.get("filter_config"):
                     self.last_filter_config.update(payload["filter_config"])
-                if payload.get("status") in {"analyzing", "downloading", "paused", "error"}:
+                if payload.get("status") in {"analyzing", "downloading", "paused", "error", "failed", "completed_with_errors"}:
                     with self.lock:
                         self.resume_state = payload
             except Exception as exc:
@@ -553,7 +653,11 @@ class LinkCollector:
             tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
             os.replace(tmp, self.state_path)
             with self.lock:
-                self.resume_state = payload if status in {"analyzing", "downloading", "paused", "error"} else None
+                self.resume_state = (
+                    payload
+                    if status in {"analyzing", "downloading", "paused", "error", "failed", "completed_with_errors"}
+                    else None
+                )
         except Exception as exc:
             self.add_log(f"ذخیره checkpoint ناموفق بود: {exc}", "WARN")
 
@@ -866,6 +970,8 @@ class LinkCollector:
         max_redirects: int,
     ) -> dict[str, Any]:
         """تحلیل کامل یک URL بدون دانلود کل فایل."""
+        t_start = time.monotonic()
+        orig_domain = (urlsplit(original_url).hostname or "").lower()
         base_headers = {
             "User-Agent": USER_AGENT,
             "Accept": "*/*",
@@ -891,11 +997,30 @@ class LinkCollector:
             "error": None,
         }
 
+        if self._is_domain_unreachable(orig_domain):
+            err = (
+                f"دامنه {orig_domain} پس از {fa_number(self.domain_fail_fast_threshold)} خطای اتصال متوالی "
+                "در این اجرا غیرقابل‌دسترس تشخیص داده شد (احتمال محدودیت IP Google Colab)."
+            )
+            result["analysis_status"] = "timeout"
+            result["error"] = err
+            self._record_diag_issue(
+                stage="probe",
+                exc_type="DomainFastFail",
+                message=err,
+                domain=orig_domain,
+                url=original_url,
+                link_id=link_id,
+                elapsed_ms=0,
+                fast_failed=True,
+            )
+            return result
+
         # verify=True همیشه فعال است — هیچ گزینه ناامن TLS وجود ندارد.
         with httpx.Client(
             verify=True,
             follow_redirects=False,
-            timeout=httpx.Timeout(timeout, connect=min(timeout, 10.0)),
+            timeout=httpx.Timeout(timeout, connect=min(timeout, 8.0)),
             http2=False,
         ) as client:
             resp: httpx.Response | None = None
@@ -986,28 +1111,80 @@ class LinkCollector:
                 result["error"] = str(exc)
                 result["final_url"] = final_url
                 result["redirect_count"] = redirects
+                self._record_diag_issue(
+                    stage="probe",
+                    exc_type="SSRFBlockedError",
+                    message=str(exc),
+                    domain=orig_domain,
+                    url=original_url,
+                    link_id=link_id,
+                    elapsed_ms=int((time.monotonic() - t_start) * 1000),
+                )
                 return result
             except DNSResolutionError as exc:
                 result["analysis_status"] = "error"
                 result["error"] = str(exc)
+                self._mark_domain_conn_failure(orig_domain)
+                self._record_diag_issue(
+                    stage="probe",
+                    exc_type="DNSResolutionError",
+                    message=str(exc),
+                    domain=orig_domain,
+                    url=original_url,
+                    link_id=link_id,
+                    elapsed_ms=int((time.monotonic() - t_start) * 1000),
+                )
                 return result
-            except httpx.TimeoutException:
+            except httpx.TimeoutException as exc:
                 result["analysis_status"] = "timeout"
-                result["error"] = f"پاسخ سرور بیش از {fa_number(int(timeout))} ثانیه طول کشید."
+                elapsed_ms = int((time.monotonic() - t_start) * 1000)
+                if isinstance(exc, httpx.ConnectTimeout):
+                    self._mark_domain_conn_failure(orig_domain)
+                    result["error"] = (
+                        "اتصال به سرور برقرار نشد (Timeout) — ممکن است سرور کند باشد "
+                        "یا دسترسی از IP Google Colab را مسدود کرده باشد."
+                    )
+                else:
+                    result["error"] = f"پاسخ سرور بیش از {fa_number(int(timeout))} ثانیه طول کشید."
+                self._record_diag_issue(
+                    stage="probe",
+                    exc_type=type(exc).__name__,
+                    message=result["error"],
+                    domain=orig_domain,
+                    url=original_url,
+                    link_id=link_id,
+                    elapsed_ms=elapsed_ms,
+                )
                 return result
             except Exception as exc:
+                elapsed_ms = int((time.monotonic() - t_start) * 1000)
                 if _is_tls_error(exc):
                     result["analysis_status"] = "tls_error"
                     result["error"] = "گواهی امنیتی TLS نامعتبر است و به‌صورت ایمن رد شد."
+                    et = "TLSError"
                 else:
                     result["analysis_status"] = "error"
                     result["error"] = redact_text_secrets(f"خطای اتصال: {exc}")
+                    et = type(exc).__name__
+                    if isinstance(exc, httpx.ConnectError):
+                        self._mark_domain_conn_failure(orig_domain)
+                self._record_diag_issue(
+                    stage="probe",
+                    exc_type=et,
+                    message=result["error"],
+                    domain=orig_domain,
+                    url=original_url,
+                    link_id=link_id,
+                    elapsed_ms=elapsed_ms,
+                )
                 return result
 
         if resp is None:
             result["analysis_status"] = "error"
             result["error"] = "پاسخی از سرور دریافت نشد."
             return result
+
+        self._mark_domain_ok(orig_domain, elapsed_ms=int((time.monotonic() - t_start) * 1000))
 
         headers = resp.headers
         status_code = int(resp.status_code)
@@ -1179,6 +1356,7 @@ class LinkCollector:
         total = len(link_rows)
         done = 0
         errors = 0
+        self._reset_domain_health()
 
         with self.lock:
             self.active_mode = "analyzing"
@@ -1384,6 +1562,7 @@ class LinkCollector:
                 self.add_log(f"همگام‌سازی Drive ناموفق بود: {exc}", "WARN")
             with self.lock:
                 self.active_mode = None
+            self._flush_diagnostics("analysis_finished")
             self._bump_links_rev()
 
     def start_analysis(
@@ -1730,9 +1909,10 @@ class LinkCollector:
         allowed_exts: set[str] | None = None,
     ) -> tuple[str, int]:
         """دانلود امن، اتمیک و قابل ادامه یک لینک."""
+        t_start = time.monotonic()
         link_id = int(row["id"])
         url = str(row["final_url"] or row["original_url"])
-        domain = str(row["domain"] or "")
+        domain = str(row["domain"] or urlsplit(url).hostname or "").strip().lower()
         ext = (row["extension"] or extract_url_extension(url) or "").strip().lower()
         fname = row["filename"] or extract_url_filename(url) or f"file_{link_id}{ext}"
         expected_size = int(row["content_length"]) if row["content_length"] is not None else None
@@ -1758,6 +1938,38 @@ class LinkCollector:
 
         dest = self._allocate_destination(link_id, fname, ext)
         temp_path = dest.with_name(dest.name + ".part")
+
+        # 0.5) Fast-Fail در صورت غیرقابل‌دسترس بودن دامنه در همین اجرا (جلوگیری از معطلی طولانی!)
+        if self._is_domain_unreachable(domain):
+            # فقط اگر فایل کامل روی دیسک از قبل وجود ندارد fast-fail کن
+            already_complete = (
+                dest.exists()
+                and dest.is_file()
+                and (
+                    (expected_size is not None and dest.stat().st_size == expected_size)
+                    or (expected_size is None and prev_dl_status in {"downloaded", "resumed", "already"} and dest.stat().st_size > 0)
+                )
+            )
+            if not already_complete:
+                err = (
+                    f"رد سریع: دامنه {domain} پس از {fa_number(self.domain_fail_fast_threshold)} خطای اتصال متوالی "
+                    "از این سرور در دسترس نیست (احتمال مسدودیت IP Google Colab). "
+                    "از دکمه «خروجی TXT» برای دانلود با اینترنت ایران استفاده کنید."
+                )
+                cur_part = temp_path.stat().st_size if temp_path.exists() else 0
+                self._update_download_row(link_id, "error", cur_part, expected_size, dest, temp_path, error=err, finished=True)
+                self._record_download_event(link_id, "error", ext, cur_part, expected_size, dest.name, domain, err)
+                self._record_diag_issue(
+                    stage="download",
+                    exc_type="DomainFastFail",
+                    message=err,
+                    domain=domain,
+                    url=url,
+                    link_id=link_id,
+                    elapsed_ms=0,
+                    fast_failed=True,
+                )
+                return "error", 0
 
         # 1) بررسی فایل کامل موجود روی دیسک — هرگز دوباره دانلود نمی‌شود
         if dest.exists() and dest.is_file():
@@ -1858,6 +2070,8 @@ class LinkCollector:
                                 continue
 
                             sc = int(resp.status_code)
+                            # اتصال TCP به سرور با موفقیت برقرار شد -> شمارنده خطای متوالی دامنه صفر شود
+                            self._mark_domain_ok(domain, elapsed_ms=int((time.monotonic() - t_start) * 1000))
                             if sc == 429:
                                 if attempt < 2:
                                     wait_s = _parse_retry_after(resp.headers.get("retry-after"), 10.0)
@@ -1869,6 +2083,16 @@ class LinkCollector:
                                 err = "محدودیت نرخ درخواست از سوی سرور (۴۲۹)."
                                 self._update_download_row(link_id, "rate_limited", resume_from, expected_size, dest, temp_path, error=err, finished=True)
                                 self._record_download_event(link_id, "rate_limited", ext, resume_from, expected_size, dest.name, domain, err)
+                                self._record_diag_issue(
+                                    stage="download",
+                                    exc_type="HTTP429",
+                                    message=err,
+                                    domain=domain,
+                                    url=current_url,
+                                    link_id=link_id,
+                                    status_code=429,
+                                    elapsed_ms=int((time.monotonic() - t_start) * 1000),
+                                )
                                 return "error", session_bytes
 
                             if sc in {500, 502, 503, 504} and attempt < 2:
@@ -1894,6 +2118,16 @@ class LinkCollector:
                                 )
                                 self._update_download_row(link_id, "error", resume_from, expected_size, dest, temp_path, error=err, finished=True)
                                 self._record_download_event(link_id, "error", ext, resume_from, expected_size, dest.name, domain, err)
+                                self._record_diag_issue(
+                                    stage="download",
+                                    exc_type=f"HTTP{sc}",
+                                    message=err,
+                                    domain=domain,
+                                    url=current_url,
+                                    link_id=link_id,
+                                    status_code=sc,
+                                    elapsed_ms=int((time.monotonic() - t_start) * 1000),
+                                )
                                 return "error", session_bytes
 
                             # بررسی مجدد پاسخ HTML هنگام دانلود واقعی
@@ -2066,28 +2300,53 @@ class LinkCollector:
 
                 except SSRFBlockedError as exc:
                     err = str(exc)
+                    elapsed_ms = int((time.monotonic() - t_start) * 1000)
                     self._update_download_row(link_id, "blocked_ssrf", resume_from, expected_size, dest, temp_path, error=err, finished=True)
                     self._record_download_event(link_id, "blocked_ssrf", ext, resume_from, expected_size, dest.name, domain, err)
-                    self.add_log(f"[#{link_id}] SSRF blocked: {err}", "WARN")
+                    self._record_diag_issue(
+                        stage="download",
+                        exc_type="SSRFBlockedError",
+                        message=err,
+                        domain=domain,
+                        url=current_url,
+                        link_id=link_id,
+                        elapsed_ms=elapsed_ms,
+                    )
+                    self.add_log(f"[#{link_id}] [{domain}] SSRF blocked: {err}", "WARN")
                     return "error", session_bytes
                 except Exception as exc:
+                    elapsed_ms = int((time.monotonic() - t_start) * 1000)
                     if _is_tls_error(exc):
                         err = "گواهی امنیتی TLS نامعتبر است و دانلود مسدود شد."
                         self._update_download_row(link_id, "tls_error", resume_from, expected_size, dest, temp_path, error=err, finished=True)
                         self._record_download_event(link_id, "tls_error", ext, resume_from, expected_size, dest.name, domain, err)
-                        self.add_log(f"[#{link_id}] TLS rejected: {redact_url(url)}", "ERROR")
+                        self._record_diag_issue(
+                            stage="download",
+                            exc_type="TLSError",
+                            message=f"{err} ({exc})",
+                            domain=domain,
+                            url=current_url,
+                            link_id=link_id,
+                            elapsed_ms=elapsed_ms,
+                        )
+                        self.add_log(f"[#{link_id}] [{domain}] TLS rejected: {redact_url(url)}", "ERROR")
                         return "error", session_bytes
+                    exc_name = type(exc).__name__
                     if isinstance(exc, httpx.ConnectTimeout):
                         # در صورت عدم پاسخ TCP (مثلاً محدودیت IP سرور در Colab)، فقط یک بار تلاش مجدد انجام شود
-                        if attempt < 1 and not self.stop_event.is_set():
+                        if attempt < 1 and not self.stop_event.is_set() and not self._is_domain_unreachable(domain):
                             if self.stop_event.wait(1.0):
                                 self._update_download_row(link_id, "paused", resume_from, expected_size, dest, temp_path)
                                 return "paused", session_bytes
                             continue
+                        self._mark_domain_conn_failure(domain)
                         err = (
                             "اتصال به سرور برقرار نشد (Timeout) — ممکن است سرور کند باشد "
                             "یا دسترسی از IP Google Colab را مسدود کرده باشد."
                         )
+                    elif isinstance(exc, DNSResolutionError):
+                        self._mark_domain_conn_failure(domain)
+                        err = redact_text_secrets(str(exc))
                     elif isinstance(exc, httpx.ReadTimeout):
                         if attempt < 2 and not self.stop_event.is_set():
                             if self.stop_event.wait(1.0 * (attempt + 1)):
@@ -2096,19 +2355,32 @@ class LinkCollector:
                             continue
                         err = "مهلت دریافت پاسخ از سرور به پایان رسید (Read Timeout)."
                     else:
-                        if attempt < 2 and not self.stop_event.is_set():
+                        if attempt < 2 and not self.stop_event.is_set() and not self._is_domain_unreachable(domain):
                             if self.stop_event.wait(1.0 * (attempt + 1)):
                                 self._update_download_row(link_id, "paused", resume_from, expected_size, dest, temp_path)
                                 return "paused", session_bytes
                             continue
                         if isinstance(exc, httpx.ConnectError):
+                            self._mark_domain_conn_failure(domain)
                             err = redact_text_secrets(f"خطا در برقراری اتصال به سرور: {exc}")
                         else:
                             err = redact_text_secrets(f"خطای دانلود: {exc}")
                     cur_part = temp_path.stat().st_size if temp_path.exists() else resume_from
                     self._update_download_row(link_id, "error", cur_part, expected_size, dest, temp_path, error=err, finished=True)
                     self._record_download_event(link_id, "error", ext, cur_part, expected_size, dest.name, domain, err)
-                    self.add_log(f"[#{link_id}] Download failed: {err}", "ERROR")
+                    self._record_diag_issue(
+                        stage="download",
+                        exc_type=exc_name,
+                        message=err,
+                        domain=domain,
+                        url=current_url,
+                        link_id=link_id,
+                        elapsed_ms=elapsed_ms,
+                    )
+                    self.add_log(
+                        f"[#{link_id}] [{domain}] [{exc_name} {elapsed_ms}ms] Download failed: {err}",
+                        "ERROR",
+                    )
                     return "error", session_bytes
 
         return "error", session_bytes
@@ -2129,6 +2401,7 @@ class LinkCollector:
         total = len(rows)
         min_bytes = int(max(0.0, min_mb) * 1024 * 1024)
         max_bytes = int(max(0.0, max_mb) * 1024 * 1024)
+        self._reset_domain_health()
         dl_params = {
             "concurrency": concurrency,
             "timeout": timeout,
@@ -2256,19 +2529,70 @@ class LinkCollector:
             else:
                 with self.lock:
                     self.progress = 100.0
-                self.set_step("download", "done")
-                rs = self.run_stats
-                self.set_status(
-                    f"دانلود کامل شد: {fa_number(rs['downloaded'])} جدید، "
-                    f"{fa_number(rs['already'])} موجود، {fa_number(rs['skipped'])} ردشده، "
-                    f"{fa_number(rs['errors'])} خطا."
+                    rs = dict(self.run_stats)
+                    unr_domains = sorted(self._unreachable_domains)
+                ok_total = int(rs["downloaded"]) + int(rs["already"])
+                err_total = int(rs["errors"])
+                unr_hint = (
+                    f" دامنه‌های غیرقابل‌دسترس از این سرور: {', '.join(unr_domains)} "
+                    "(می‌توانید با «خروجی TXT» روی اینترنت ایران دانلود کنید)."
+                    if unr_domains
+                    else ""
                 )
-                self.add_log(
-                    f"Download completed: new={rs['downloaded']}, already={rs['already']}, skipped={rs['skipped']}, errors={rs['errors']}",
-                    "OK",
-                )
-                self.save_checkpoint("completed", "downloading", "دانلود با موفقیت کامل شد")
-                self.append_history("تکمیل دانلود", "دانلود", f"پوشه: {self.folder_name}")
+                if err_total > 0 and ok_total == 0:
+                    self.set_step("download", "error")
+                    summary_msg = (
+                        f"دانلود ناموفق بود: ۰ موفق، {fa_number(rs['skipped'])} ردشده، "
+                        f"{fa_number(err_total)} خطا.{unr_hint}"
+                    )
+                    self.set_status(summary_msg)
+                    self.add_log(
+                        f"Download failed: new=0, already=0, skipped={rs['skipped']}, errors={err_total}",
+                        "ERROR",
+                    )
+                    self.save_checkpoint(
+                        "failed",
+                        "downloading",
+                        f"همه {fa_number(err_total)} فایل با خطا مواجه شدند (۰ موفق)",
+                        extra={"download_params": dl_params, "unreachable_domains": unr_domains},
+                    )
+                    self.append_history("پایان با خطا", "دانلود", f"۰ موفق · {fa_number(err_total)} خطا")
+                elif err_total > 0:
+                    self.set_step("download", "done")
+                    summary_msg = (
+                        f"دانلود با خطا پایان یافت: {fa_number(rs['downloaded'])} جدید، "
+                        f"{fa_number(rs['already'])} موجود، {fa_number(rs['skipped'])} ردشده، "
+                        f"{fa_number(err_total)} خطا.{unr_hint}"
+                    )
+                    self.set_status(summary_msg)
+                    self.add_log(
+                        f"Download completed with errors: new={rs['downloaded']}, already={rs['already']}, skipped={rs['skipped']}, errors={err_total}",
+                        "WARN",
+                    )
+                    self.save_checkpoint(
+                        "completed_with_errors",
+                        "downloading",
+                        f"{fa_number(ok_total)} موفق · {fa_number(err_total)} خطا",
+                        extra={"download_params": dl_params, "unreachable_domains": unr_domains},
+                    )
+                    self.append_history(
+                        "تکمیل با خطا",
+                        "دانلود",
+                        f"{fa_number(ok_total)} موفق · {fa_number(err_total)} خطا",
+                    )
+                else:
+                    self.set_step("download", "done")
+                    self.set_status(
+                        f"دانلود کامل شد: {fa_number(rs['downloaded'])} جدید، "
+                        f"{fa_number(rs['already'])} موجود، {fa_number(rs['skipped'])} ردشده، "
+                        f"۰ خطا."
+                    )
+                    self.add_log(
+                        f"Download completed: new={rs['downloaded']}, already={rs['already']}, skipped={rs['skipped']}, errors=0",
+                        "OK",
+                    )
+                    self.save_checkpoint("completed", "downloading", "دانلود با موفقیت کامل شد")
+                    self.append_history("تکمیل دانلود", "دانلود", f"پوشه: {self.folder_name}")
         except Exception as exc:
             self.set_step("download", "error")
             msg = redact_text_secrets(str(exc))
@@ -2283,6 +2607,7 @@ class LinkCollector:
                 self.add_log(f"همگام‌سازی Drive ناموفق بود: {exc}", "WARN")
             with self.lock:
                 self.active_mode = None
+            self._flush_diagnostics("download_finished")
             self._bump_links_rev()
 
     def start_download(
@@ -2850,6 +3175,7 @@ class LinkCollector:
                     "bytes_fa": human_size(rs_now["bytes_downloaded"]),
                 },
                 "filter_config": dict(self.last_filter_config),
+                "unreachable_domains": sorted(self._unreachable_domains),
                 "discovered_extensions": agg["discovered_extensions"],
                 "status_rows": agg["status_rows"],
                 "extension_rows": agg["extension_rows"],
@@ -2926,3 +3252,19 @@ class LinkCollector:
                     }
                 )
         return json.dumps(records, ensure_ascii=False, indent=2).encode("utf-8")
+
+    def export_txt(self, only_selected: bool = True) -> bytes:
+        """خروجی TXT (هر خط یک لینک سانسورشده) مناسب دانلود با IDM / aria2 / wget روی اینترنت دیگر."""
+        if self.db is None:
+            return b""
+        where = "WHERE selected = 1" if only_selected else ""
+        with self.db_lock:
+            rows = self.db.execute(
+                f"SELECT original_url, final_url FROM links {where} ORDER BY first_seen_order ASC"
+            ).fetchall()
+        lines = []
+        for r in rows:
+            raw = str(r["final_url"] or r["original_url"] or "").strip()
+            if raw:
+                lines.append(redact_url(raw))
+        return ("\n".join(lines) + ("\n" if lines else "")).encode("utf-8")

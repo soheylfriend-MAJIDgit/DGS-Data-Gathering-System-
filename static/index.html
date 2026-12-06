@@ -190,6 +190,26 @@
           </table>
         </div>
       </section>
+
+      <!-- کارت لاگ‌گیری و عیب‌یابی خودکار در Google Drive -->
+      <section class="section-card">
+        <div class="section-heading compact">
+          <div class="section-heading-text">
+            <h2>لاگ‌گیری و عیب‌یابی خودکار (Google Drive)</h2>
+            <p>
+              خطاهای فنی، آمار دامنه‌ها و آخرین لاگ‌ها (بدون هیچ رمز، API HASH یا توکن حساس) به‌صورت خودکار در
+              <code id="ov-diag-path" class="ltr-inline">DGS_Logs/latest_diagnostics.json</code>
+              و <code class="ltr-inline">latest_diagnostics.txt</code> ذخیره می‌شوند.
+            </p>
+          </div>
+          <div class="heading-actions">
+            <button id="btn-diag-flush" type="button" class="btn btn-xs primary">به‌روزرسانی لاگ در Drive</button>
+            <a href="/api/diagnostics/download?fmt=txt" class="btn btn-xs">دانلود TXT</a>
+            <a href="/api/diagnostics/download?fmt=json" class="btn btn-xs">دانلود JSON</a>
+          </div>
+        </div>
+        <div id="ov-diag-notice" class="muted-line">ذخیره خودکار فعال است (در شروع، پایان/توقف هر اجرا و بروز خطای سرور).</div>
+      </section>
     </main>
 
     <!-- =====================================================================
@@ -815,6 +835,7 @@
                   <p>انتخاب‌های شما در SQLite ذخیره می‌شود و با به‌روزرسانی خودکار (Timer) هرگز از بین نمی‌رود.</p>
                 </div>
                 <div class="heading-actions">
+                  <a href="/api/links/export/txt?only_selected=true" class="btn btn-xs" title="هر خط یک لینک انتخاب‌شده — مناسب دانلود با IDM / aria2 / wget">خروجی TXT</a>
                   <a href="/api/links/export/csv" class="btn btn-xs">خروجی CSV</a>
                   <a href="/api/links/export/json" class="btn btn-xs">خروجی JSON</a>
                 </div>
@@ -921,6 +942,17 @@
               </div>
 
               <div id="lk-status-text" class="live-status-box">آماده دریافت متن و استخراج لینک‌ها.</div>
+
+              <div id="lk-unreachable-banner" class="inline-confirm warning-confirm hidden" role="status">
+                <div class="inline-confirm-text">
+                  <strong>محدودیت اتصال به برخی دامنه‌ها</strong>
+                  <span id="lk-unreachable-text" class="muted-line"></span>
+                </div>
+                <div class="inline-confirm-actions">
+                  <a href="/api/links/export/txt?only_selected=true" class="btn btn-xs">دانلود لیست TXT</a>
+                  <button id="lk-btn-diag-flush" type="button" class="btn btn-xs">ثبت لاگ در Drive</button>
+                </div>
+              </div>
 
               <div class="progress-block">
                 <div class="progress-head">
