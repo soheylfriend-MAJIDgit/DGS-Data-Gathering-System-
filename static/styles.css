@@ -1689,6 +1689,243 @@ textarea::placeholder {
 }
 
 /* ============================================================================
+   تب پروکسی و اتصال اختیاری + کلید تاگل RTL + چیپ وضعیت
+   ============================================================================ */
+
+.subtab-bar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.subtab-bar-row .subtab-nav {
+  margin-bottom: 0;
+}
+
+.proxy-inline-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text-dim);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color .18s ease, background .18s ease, color .18s ease;
+  max-width: 100%;
+}
+
+.proxy-inline-pill:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.proxy-inline-pill.is-active {
+  background: var(--success-soft);
+  border-color: var(--success);
+  color: var(--success);
+}
+
+.proxy-inline-pill.is-warn {
+  background: var(--warning-soft);
+  border-color: var(--warning);
+  color: var(--warning);
+}
+
+.proxy-pill-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--neutral);
+  flex-shrink: 0;
+}
+
+.proxy-inline-pill.is-active .proxy-pill-dot {
+  background: var(--success);
+}
+
+.proxy-inline-pill.is-warn .proxy-pill-dot {
+  background: var(--warning);
+}
+
+.proxy-toggle-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.proxy-toggle-header .section-heading {
+  margin-bottom: 0;
+  flex: 1 1 260px;
+}
+
+.proxy-switch-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.toggle-switch {
+  position: relative;
+  width: 54px;
+  height: 30px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--neutral-soft);
+  cursor: pointer;
+  transition: background .2s ease, border-color .2s ease;
+  flex-shrink: 0;
+}
+
+.toggle-switch:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.toggle-switch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.toggle-switch[aria-checked='true'] {
+  background: var(--accent);
+  border-color: var(--accent-strong);
+}
+
+.toggle-switch:disabled {
+  opacity: .55;
+  cursor: wait;
+}
+
+.toggle-thumb {
+  position: absolute;
+  top: 3px;
+  inset-inline-start: 3px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--on-accent);
+  border: 1px solid var(--border);
+  transition: inset-inline-start .2s ease, border-color .2s ease;
+}
+
+.toggle-switch[aria-checked='true'] .toggle-thumb {
+  inset-inline-start: calc(100% - 25px);
+  border-color: var(--accent-strong);
+}
+
+.proxy-summary-card {
+  margin-top: 14px;
+  padding: 13px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.proxy-summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  font-size: 13px;
+}
+
+.proxy-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.proxy-meta-item {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.proxy-meta-item span {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.proxy-meta-item strong {
+  font-size: 12.5px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.proxy-side-kpis {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-bottom: 10px;
+}
+
+.section-card.warning-card {
+  border-inline-start: 4px solid var(--warning);
+}
+
+.report-box.danger {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.inline-chip.success {
+  background: var(--success-soft);
+  border: 1px solid var(--success);
+  color: var(--success);
+}
+
+.field-hint {
+  display: block;
+  margin-top: 5px;
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+
+.ltr-text {
+  direction: ltr;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.security-list {
+  margin: 0;
+  padding-inline-start: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-dim);
+}
+
+.security-list strong {
+  color: var(--text);
+}
+
+.sticky-side {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* ============================================================================
    واکنش‌گرایی (بدون اسکرول افقی کل صفحه حتی در عرض ۳۹۰px)
    ============================================================================ */
 
@@ -1736,7 +1973,8 @@ textarea::placeholder {
   .table-toolbar {
     grid-template-columns: minmax(0, 1fr);
   }
-  .extract-kpi-strip {
+  .extract-kpi-strip,
+  .proxy-meta-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .align-end {
@@ -1765,7 +2003,8 @@ textarea::placeholder {
     font-size: 11px;
   }
   .env-strip,
-  .mini-kpi-row {
+  .mini-kpi-row,
+  .proxy-meta-grid {
     grid-template-columns: minmax(0, 1fr);
   }
   .btn {

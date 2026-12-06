@@ -26,7 +26,7 @@ if str(REPO_DIR) not in sys.path:
 
 def ensure_dependencies() -> None:
     needed = False
-    for mod in ("fastapi", "uvicorn", "httpx", "gradio", "telethon", "multipart"):
+    for mod in ("fastapi", "uvicorn", "httpx", "socksio", "gradio", "telethon", "multipart"):
         if importlib.util.find_spec(mod) is None:
             needed = True
             break

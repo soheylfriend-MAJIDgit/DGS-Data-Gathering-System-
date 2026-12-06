@@ -65,6 +65,11 @@
         <span>استخراج و دانلود لینک</span>
         <span id="nav-dot-lk" class="live-dot hidden" aria-label="در حال اجرا"></span>
       </button>
+      <button type="button" class="module-btn" data-module="proxy">
+        <span class="module-icon" aria-hidden="true">⇄</span>
+        <span>پروکسی و اتصال</span>
+        <span id="nav-dot-px" class="live-dot hidden" aria-label="پروکسی فعال"></span>
+      </button>
     </nav>
 
     <!-- =====================================================================
@@ -158,6 +163,13 @@
           <div class="env-item">
             <span>حفاظت اسرار</span>
             <strong>عدم ذخیره کلیدها · سانسور Query Token</strong>
+          </div>
+          <div class="env-item">
+            <span>مسیر خروجی لینک‌ها</span>
+            <button type="button" id="ov-proxy-pill" class="proxy-inline-pill" data-go-module="proxy">
+              <span class="proxy-pill-dot" aria-hidden="true"></span>
+              <span id="ov-proxy-pill-text">مستقیم (پروکسی خاموش)</span>
+            </button>
           </div>
         </div>
       </section>
@@ -599,10 +611,16 @@
         متن نامرتب حاوی لینک‌ها را وارد کنید و دکمه «استخراج لینک‌ها» را بزنید (کاملاً آفلاین و سریع).
       </div>
 
-      <div class="subtab-nav" role="tablist" aria-label="تب‌های استخراج و دانلود لینک">
-        <button type="button" class="subtab-btn selected" role="tab" data-lk-tab="analyze" aria-selected="true">تحلیل و انتخاب</button>
-        <button type="button" class="subtab-btn" role="tab" data-lk-tab="downloads" aria-selected="false">دانلودها</button>
-        <button type="button" class="subtab-btn" role="tab" data-lk-tab="history" aria-selected="false">تاریخچه و ادامه کار</button>
+      <div class="subtab-bar-row">
+        <div class="subtab-nav" role="tablist" aria-label="تب‌های استخراج و دانلود لینک">
+          <button type="button" class="subtab-btn selected" role="tab" data-lk-tab="analyze" aria-selected="true">تحلیل و انتخاب</button>
+          <button type="button" class="subtab-btn" role="tab" data-lk-tab="downloads" aria-selected="false">دانلودها</button>
+          <button type="button" class="subtab-btn" role="tab" data-lk-tab="history" aria-selected="false">تاریخچه و ادامه کار</button>
+        </div>
+        <button type="button" id="lk-proxy-pill" class="proxy-inline-pill" data-go-module="proxy" title="بازکردن تنظیمات پروکسی اختیاری">
+          <span class="proxy-pill-dot" aria-hidden="true"></span>
+          <span id="lk-proxy-pill-text">پروکسی: خاموش</span>
+        </button>
       </div>
 
       <!-- تب ۱ لینک: تحلیل و انتخاب -->
@@ -949,6 +967,7 @@
                   <span id="lk-unreachable-text" class="muted-line"></span>
                 </div>
                 <div class="inline-confirm-actions">
+                  <button type="button" class="btn btn-xs primary" data-go-module="proxy">تنظیم پروکسی اختیاری</button>
                   <a href="/api/links/export/txt?only_selected=true" class="btn btn-xs">دانلود لیست TXT</a>
                   <button id="lk-btn-diag-flush" type="button" class="btn btn-xs">ثبت لاگ در Drive</button>
                 </div>
@@ -1078,6 +1097,197 @@
           </div>
           <pre id="lk-log-box" class="terminal-box" dir="ltr"></pre>
         </section>
+      </div>
+    </main>
+
+    <!-- =====================================================================
+         بخش ۴: پروکسی و اتصال اختیاری (Optional Outbound Proxy / VLESS)
+         ===================================================================== -->
+    <main id="view-proxy" class="module-view">
+      <div id="px-notice" class="notice info" role="status" aria-live="polite">
+        پروکسی به‌صورت پیش‌فرض خاموش است و تمام درخواست‌ها مستقیم ارسال می‌شوند. در صورت محدودیت IP سرور (مثلاً در Google Colab) می‌توانید به‌شکل اختیاری کانفیگ خود را فقط برای همین جلسه فعال کنید.
+      </div>
+
+      <div class="workspace-grid">
+        <div class="workspace-main">
+          <!-- کارت ۱: کلید روشن/خاموش پروکسی -->
+          <section class="section-card accent-card">
+            <div class="proxy-toggle-header">
+              <div class="section-heading compact">
+                <span class="section-number">۱</span>
+                <div class="section-heading-text">
+                  <h2 id="px-toggle-title">پروکسی خروجی (اختیاری)</h2>
+                  <p>با یک کلیک پروکسی را روشن یا خاموش کنید؛ در حالت خاموش، فایل موقت Xray فوراً حذف و اتصال مستقیم برقرار می‌شود.</p>
+                </div>
+              </div>
+              <div class="proxy-switch-wrap">
+                <span id="px-status-pill" class="status-pill neutral">خاموش</span>
+                <button
+                  id="px-toggle-switch"
+                  type="button"
+                  class="toggle-switch"
+                  role="switch"
+                  aria-checked="false"
+                  aria-labelledby="px-toggle-title"
+                >
+                  <span class="toggle-thumb" aria-hidden="true"></span>
+                </button>
+              </div>
+            </div>
+
+            <div id="px-status-text" class="live-status-box">خاموش — تمام درخواست‌ها به‌صورت مستقیم ارسال می‌شوند.</div>
+
+            <div id="px-error-box" class="report-box danger hidden" role="alert"></div>
+
+            <label class="check-label compact-check">
+              <input id="px-apply-links" type="checkbox" checked />
+              <span>اعمال پروکسی روی تحلیل و دانلود لینک‌ها (ماژول استخراج لینک)</span>
+            </label>
+          </section>
+
+          <!-- کارت ۲: ورود و مدیریت کانفیگ -->
+          <section class="section-card info-card">
+            <div class="section-heading">
+              <span class="section-number">۲</span>
+              <div class="section-heading-text">
+                <h2>پیکربندی کانفیگ پروکسی (فقط در حافظه)</h2>
+                <p>پشتیبانی از <code class="ltr-inline">vless://</code> (از جمله Cloudflare Worker با <code class="ltr-inline">ws+tls</code>) و پروکسی‌های استاندارد <code class="ltr-inline">http://</code>، <code class="ltr-inline">https://</code>، <code class="ltr-inline">socks5://</code> و <code class="ltr-inline">socks5h://</code>.</p>
+              </div>
+            </div>
+
+            <div class="field">
+              <div class="label-row">
+                <label for="px-uri-input">لینک کانفیگ (در حافظه موقت می‌ماند و هرگز روی Drive یا لاگ ذخیره نمی‌شود)</label>
+                <button id="px-btn-reveal" type="button" class="btn btn-xs" aria-pressed="false">نمایش</button>
+              </div>
+              <input
+                id="px-uri-input"
+                type="password"
+                class="ltr"
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck="false"
+                placeholder="vless://uuid@host:8443?encryption=none&amp;security=tls&amp;type=ws&amp;host=...&amp;sni=...&amp;fp=chrome&amp;path=/"
+              />
+              <span class="field-hint">برای امنیت شما، هیچ کانفیگی به‌صورت پیش‌فرض در کد ذخیره نشده است. اگر لینک را بعداً تغییر ندهید، با خاموش/روشن‌کردن تاگل همین جلسه قابل استفاده است.</span>
+            </div>
+
+            <div class="btn-row spread">
+              <div class="btn-row-group">
+                <button id="px-btn-save-enable" type="button" class="btn primary">ذخیره و فعال‌سازی</button>
+                <button id="px-btn-save" type="button" class="btn">فقط ذخیره (خاموش)</button>
+              </div>
+              <button id="px-btn-clear-ask" type="button" class="btn danger-ghost" disabled>پاک‌کردن کانفیگ</button>
+            </div>
+
+            <!-- تأیید درون‌خطی پاک‌کردن کانفیگ (بدون Modal!) -->
+            <div id="px-clear-confirm" class="inline-confirm hidden" role="region" aria-label="تأیید پاک‌کردن کانفیگ پروکسی">
+              <div class="inline-confirm-text">
+                <strong>کانفیگ پروکسی خاموش و به‌طور کامل از حافظه پاک شود؟</strong>
+                <span class="muted-line">فایل موقت اجرای Xray نیز بلافاصله از دیسک محلی حذف خواهد شد.</span>
+              </div>
+              <div class="inline-confirm-actions">
+                <button id="px-btn-clear-yes" type="button" class="btn danger-solid btn-sm">بله، پاک شود</button>
+                <button id="px-btn-clear-no" type="button" class="btn btn-sm">انصراف</button>
+              </div>
+            </div>
+
+            <!-- خلاصه سانسورشده کانفیگ فعلی -->
+            <div id="px-parsed-card" class="proxy-summary-card hidden">
+              <div class="proxy-summary-head">
+                <strong>مشخصات کانفیگ ثبت‌شده (سانسورشده)</strong>
+                <span id="px-tls-badge" class="inline-chip success">TLS سخت‌گیرانه (verify=True)</span>
+              </div>
+              <div id="px-parsed-grid" class="proxy-meta-grid"></div>
+              <p id="px-insecure-note" class="filter-help hidden">⚠ پرچم ناامن <code class="ltr-inline">allowInsecure</code> در لینک ورودی نادیده گرفته شد و بررسی گواهی TLS همچنان اجباری است.</p>
+            </div>
+          </section>
+
+          <!-- کارت ۳: تست اتصال -->
+          <section class="section-card">
+            <div class="section-heading">
+              <span class="section-number">۳</span>
+              <div class="section-heading-text">
+                <h2>تست اتصال از طریق پروکسی</h2>
+                <p>یک نشانی عمومی (مثلاً یکی از لینک‌های دانلود PDF) وارد کنید تا پیش از شروع دانلود انبوه، پاسخ سرور بررسی شود.</p>
+              </div>
+            </div>
+
+            <div class="form-row input-action">
+              <div class="field">
+                <label for="px-test-url">نشانی تست (HTTP/HTTPS عمومی — محافظ SSRF و TLS فعال است)</label>
+                <input
+                  id="px-test-url"
+                  type="url"
+                  class="ltr"
+                  value="https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf"
+                  placeholder="https://example.com/sample.pdf"
+                />
+              </div>
+              <button id="px-btn-test" type="button" class="btn primary align-end" disabled>تست اتصال</button>
+            </div>
+
+            <div id="px-test-result" class="report-box info hidden"></div>
+          </section>
+
+          <!-- کارت ۴: لاگ سانسورشده Xray -->
+          <section class="section-card log-card">
+            <div class="section-heading compact">
+              <div class="section-heading-text">
+                <h2>خروجی فنی هسته Xray (سانسورشده)</h2>
+                <p>فقط برای عیب‌یابی هنگام استفاده از <code class="ltr-inline">vless://</code> — بدون نمایش UUID یا رمز.</p>
+              </div>
+            </div>
+            <pre id="px-xray-log-box" class="terminal-box" dir="ltr">هنوز لاگی از Xray ثبت نشده است.</pre>
+          </section>
+        </div>
+
+        <aside class="workspace-side sticky-side">
+          <section class="section-card">
+            <div class="section-heading compact">
+              <div class="section-heading-text">
+                <h2>وضعیت هسته Xray-core</h2>
+                <p>فقط برای کانفیگ‌های <code class="ltr-inline">vless://</code> نیاز است</p>
+              </div>
+            </div>
+
+            <div class="mini-kpi-row proxy-side-kpis">
+              <div class="mini-kpi">
+                <span class="mini-kpi-label">وضعیت نصب</span>
+                <strong id="px-xray-status">در حال بررسی…</strong>
+              </div>
+              <div class="mini-kpi">
+                <span class="mini-kpi-label">درگاه محلی</span>
+                <strong id="px-local-endpoint" class="ltr-inline">غیرفعال</strong>
+              </div>
+            </div>
+
+            <p id="px-xray-version" class="muted-line ltr-text">نسخه: —</p>
+
+            <div class="btn-row">
+              <button id="px-btn-install-xray" type="button" class="btn btn-sm">بررسی / نصب خودکار Xray</button>
+            </div>
+
+            <p class="filter-help">
+              هنگام نصب خودکار، آخرین نسخه رسمی <code class="ltr-inline">XTLS/Xray-core</code> از GitHub با بررسی اجباری <code class="ltr-inline">SHA-256</code> دریافت شده و فقط روی <code class="ltr-inline">127.0.0.1</code> اجرا می‌شود.
+            </p>
+          </section>
+
+          <section class="section-card warning-card">
+            <div class="section-heading compact">
+              <div class="section-heading-text">
+                <h2>نکات امنیتی و شفافیت</h2>
+                <p>لطفاً پیش از فعال‌سازی مطالعه کنید</p>
+              </div>
+            </div>
+            <ul class="security-list">
+              <li><strong>فقط در حافظه موقت:</strong> UUID، نام کاربری، رمز و URI خام هرگز روی Google Drive، مخزن Git یا گزارش‌های <code class="ltr-inline">DGS_Logs</code> ذخیره نمی‌شوند و با Restart پاک می‌شوند.</li>
+              <li><strong>TLS اجباری:</strong> <code class="ltr-inline">verify=True</code> و <code class="ltr-inline">allowInsecure=false</code> همواره قفل هستند و هیچ گواهی نامعتبری پذیرفته نمی‌شود.</li>
+              <li><strong>محافظت SSRF دوگانه:</strong> تمام IPهای خصوصی، داخلی، loopback و metadata هم در DGS و هم با قانون <code class="ltr-inline">blackhole</code> درون Xray مسدود هستند.</li>
+              <li><strong>توجه درباره Google Colab:</strong> اجرای تونل یا پروکسی (<code class="ltr-inline">xray</code>) در نشست‌های رایگان Google Colab ممکن است با قوانین استفاده (ToS) گوگل تداخل داشته یا باعث محدودیت نشست شود. این ویژگی کاملاً اختیاری و به‌صورت پیش‌فرض خاموش است و در هر لحظه می‌توانید آن را غیرفعال کنید.</li>
+            </ul>
+          </section>
+        </aside>
       </div>
     </main>
   </div>

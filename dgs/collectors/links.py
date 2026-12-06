@@ -182,18 +182,20 @@ class LinkCollector:
         default_folder: str = "Link_Archive",
         ssrf_validator: Callable[[str], list[str]] | None = None,
         diagnostics: Any = None,
+        proxy_manager: Any = None,
     ) -> None:
         self.config = config
         # تزریق وابستگی فقط برای تست‌های واحد محلی است و هیچ گزینه‌ای در UI یا API ندارد.
         self._ssrf_validator = ssrf_validator or validate_public_url
         self.diagnostics = diagnostics
+        self.proxy_manager = proxy_manager
         self.domain_fail_fast_threshold = self.DOMAIN_FAIL_FAST_THRESHOLD
 
         self.lock = threading.RLock()
         self.db_lock = threading.RLock()
         self.logs: deque[str] = deque(maxlen=600)
-        self._domain_conn_failures: dict[str, int] = {}
-        self._unreachable_domains: set[str] = set()
+        self._domain_conn_failures: dict[tuple[str, str], int] = {}
+        self._unreachable_domains: set[tuple[str, str]] = set()
 
         self.folder_name = safe_folder_name(default_folder, fallback="Link_Archive")
         self.base: Path | None = None
@@ -281,46 +283,70 @@ class LinkCollector:
             except Exception:
                 pass
 
+    def _current_proxy_route(self) -> tuple[str | None, str, str]:
+        """بازگرداندن (proxy_url, route_tag, safe_label) برای درخواست‌های httpx بدون افشای راز."""
+        if self.proxy_manager is None:
+            return None, "direct", ""
+        try:
+            proxy_url = self.proxy_manager.get_httpx_proxy_for_links()
+        except Exception:
+            proxy_url = None
+        if not proxy_url:
+            return None, "direct", ""
+        label = ""
+        try:
+            label = str(self.proxy_manager.active_label() or "")
+        except Exception:
+            label = ""
+        return proxy_url, "proxy", label
+
     def _reset_domain_health(self) -> None:
         with self.lock:
             self._domain_conn_failures.clear()
             self._unreachable_domains.clear()
 
-    def _is_domain_unreachable(self, domain: str) -> bool:
+    def _unreachable_domain_names(self) -> list[str]:
+        with self.lock:
+            return sorted({dom for _, dom in self._unreachable_domains})
+
+    def _is_domain_unreachable(self, domain: str, route: str = "direct") -> bool:
         dom = (domain or "").strip().lower()
         if not dom:
             return False
         with self.lock:
-            return dom in self._unreachable_domains
+            return (route, dom) in self._unreachable_domains
 
-    def _mark_domain_ok(self, domain: str, elapsed_ms: int | None = None) -> None:
+    def _mark_domain_ok(self, domain: str, elapsed_ms: int | None = None, route: str = "direct") -> None:
         dom = (domain or "").strip().lower()
         if not dom:
             return
+        key = (route, dom)
         with self.lock:
-            self._domain_conn_failures.pop(dom, None)
-            self._unreachable_domains.discard(dom)
+            self._domain_conn_failures.pop(key, None)
+            self._unreachable_domains.discard(key)
         if self.diagnostics is not None:
             try:
                 self.diagnostics.record_domain_success(dom, elapsed_ms=elapsed_ms)
             except Exception:
                 pass
 
-    def _mark_domain_conn_failure(self, domain: str) -> bool:
-        """ثبت خطای متوالی اتصال TCP/DNS؛ اگر به آستانه Fast-Fail رسید True برمی‌گرداند."""
+    def _mark_domain_conn_failure(self, domain: str, route: str = "direct") -> bool:
+        """ثبت خطای متوالی اتصال TCP/DNS (جدا برای مسیر مستقیم و پروکسی)؛ با رسیدن به آستانه True برمی‌گرداند."""
         dom = (domain or "").strip().lower()
         if not dom or self.domain_fail_fast_threshold <= 0:
             return False
+        key = (route, dom)
         tripped = False
         with self.lock:
-            cnt = self._domain_conn_failures.get(dom, 0) + 1
-            self._domain_conn_failures[dom] = cnt
-            if cnt >= self.domain_fail_fast_threshold and dom not in self._unreachable_domains:
-                self._unreachable_domains.add(dom)
+            cnt = self._domain_conn_failures.get(key, 0) + 1
+            self._domain_conn_failures[key] = cnt
+            if cnt >= self.domain_fail_fast_threshold and key not in self._unreachable_domains:
+                self._unreachable_domains.add(key)
                 tripped = True
         if tripped:
+            via = "active proxy" if route == "proxy" else "direct connection"
             self.add_log(
-                f"Domain circuit-breaker tripped: {dom} unreachable after {self.domain_fail_fast_threshold} "
+                f"Domain circuit-breaker tripped ({via}): {dom} unreachable after {self.domain_fail_fast_threshold} "
                 "consecutive connect timeouts/failures; remaining links on this host will fast-fail in this run.",
                 "WARN",
             )
@@ -997,11 +1023,20 @@ class LinkCollector:
             "error": None,
         }
 
-        if self._is_domain_unreachable(orig_domain):
-            err = (
-                f"دامنه {orig_domain} پس از {fa_number(self.domain_fail_fast_threshold)} خطای اتصال متوالی "
-                "در این اجرا غیرقابل‌دسترس تشخیص داده شد (احتمال محدودیت IP Google Colab)."
-            )
+        proxy_url, route_tag, _proxy_label = self._current_proxy_route()
+
+        if self._is_domain_unreachable(orig_domain, route=route_tag):
+            if route_tag == "proxy":
+                err = (
+                    f"دامنه {orig_domain} از طریق پروکسی فعال پس از {fa_number(self.domain_fail_fast_threshold)} "
+                    "خطای اتصال متوالی در دسترس نبود؛ وضعیت کانفیگ را در تب «پروکسی و اتصال» تست کنید."
+                )
+            else:
+                err = (
+                    f"دامنه {orig_domain} پس از {fa_number(self.domain_fail_fast_threshold)} خطای اتصال متوالی "
+                    "در این اجرا غیرقابل‌دسترس تشخیص داده شد (احتمال محدودیت IP Google Colab — "
+                    "می‌توانید از تب «پروکسی و اتصال» پروکسی اختیاری را فعال کنید)."
+                )
             result["analysis_status"] = "timeout"
             result["error"] = err
             self._record_diag_issue(
@@ -1017,12 +1052,15 @@ class LinkCollector:
             return result
 
         # verify=True همیشه فعال است — هیچ گزینه ناامن TLS وجود ندارد.
-        with httpx.Client(
-            verify=True,
-            follow_redirects=False,
-            timeout=httpx.Timeout(timeout, connect=min(timeout, 8.0)),
-            http2=False,
-        ) as client:
+        client_kwargs: dict[str, Any] = {
+            "verify": True,
+            "follow_redirects": False,
+            "timeout": httpx.Timeout(timeout, connect=min(timeout, 15.0 if proxy_url else 8.0)),
+            "http2": False,
+        }
+        if proxy_url:
+            client_kwargs["proxy"] = proxy_url
+        with httpx.Client(**client_kwargs) as client:
             resp: httpx.Response | None = None
             final_url = original_url
             redirects = 0
@@ -1123,27 +1161,49 @@ class LinkCollector:
                 return result
             except DNSResolutionError as exc:
                 result["analysis_status"] = "error"
-                result["error"] = str(exc)
-                self._mark_domain_conn_failure(orig_domain)
+                result["error"] = redact_text_secrets(str(exc))
+                self._mark_domain_conn_failure(orig_domain, route=route_tag)
                 self._record_diag_issue(
                     stage="probe",
                     exc_type="DNSResolutionError",
-                    message=str(exc),
+                    message=result["error"],
                     domain=orig_domain,
                     url=original_url,
                     link_id=link_id,
                     elapsed_ms=int((time.monotonic() - t_start) * 1000),
                 )
                 return result
+            except httpx.ProxyError as exc:
+                result["analysis_status"] = "error"
+                elapsed_ms = int((time.monotonic() - t_start) * 1000)
+                self._mark_domain_conn_failure(orig_domain, route=route_tag)
+                result["error"] = redact_text_secrets(
+                    f"خطا در ارتباط از طریق پروکسی (تب «پروکسی و اتصال» را بررسی کنید): {exc}"
+                )
+                self._record_diag_issue(
+                    stage="probe",
+                    exc_type="ProxyError",
+                    message=result["error"],
+                    domain=orig_domain,
+                    url=original_url,
+                    link_id=link_id,
+                    elapsed_ms=elapsed_ms,
+                )
+                return result
             except httpx.TimeoutException as exc:
                 result["analysis_status"] = "timeout"
                 elapsed_ms = int((time.monotonic() - t_start) * 1000)
                 if isinstance(exc, httpx.ConnectTimeout):
-                    self._mark_domain_conn_failure(orig_domain)
-                    result["error"] = (
-                        "اتصال به سرور برقرار نشد (Timeout) — ممکن است سرور کند باشد "
-                        "یا دسترسی از IP Google Colab را مسدود کرده باشد."
-                    )
+                    self._mark_domain_conn_failure(orig_domain, route=route_tag)
+                    if route_tag == "proxy":
+                        result["error"] = (
+                            "اتصال از طریق پروکسی برقرار نشد (Timeout) — وضعیت کانفیگ را در تب «پروکسی و اتصال» بررسی کنید."
+                        )
+                    else:
+                        result["error"] = (
+                            "اتصال به سرور برقرار نشد (Timeout) — ممکن است سرور کند باشد "
+                            "یا دسترسی از IP Google Colab را مسدود کرده باشد."
+                        )
                 else:
                     result["error"] = f"پاسخ سرور بیش از {fa_number(int(timeout))} ثانیه طول کشید."
                 self._record_diag_issue(
@@ -1167,7 +1227,7 @@ class LinkCollector:
                     result["error"] = redact_text_secrets(f"خطای اتصال: {exc}")
                     et = type(exc).__name__
                     if isinstance(exc, httpx.ConnectError):
-                        self._mark_domain_conn_failure(orig_domain)
+                        self._mark_domain_conn_failure(orig_domain, route=route_tag)
                 self._record_diag_issue(
                     stage="probe",
                     exc_type=et,
@@ -1184,7 +1244,7 @@ class LinkCollector:
             result["error"] = "پاسخی از سرور دریافت نشد."
             return result
 
-        self._mark_domain_ok(orig_domain, elapsed_ms=int((time.monotonic() - t_start) * 1000))
+        self._mark_domain_ok(orig_domain, elapsed_ms=int((time.monotonic() - t_start) * 1000), route=route_tag)
 
         headers = resp.headers
         status_code = int(resp.status_code)
@@ -1372,7 +1432,13 @@ class LinkCollector:
                 "current_file": "",
             }
         self.set_step("analyze", "running")
-        self.set_status(f"در حال تحلیل {fa_number(total)} لینک ...")
+        _p_url, _p_route, _p_lbl = self._current_proxy_route()
+        route_note = f" (از طریق پروکسی: {_p_lbl})" if _p_route == "proxy" else ""
+        self.set_status(f"در حال تحلیل {fa_number(total)} لینک{route_note} ...")
+        self.add_log(
+            f"Analysis started: {total} links via {'proxy ' + _p_lbl if _p_route == 'proxy' else 'direct connection'}",
+            "INFO",
+        )
         self.save_checkpoint(
             "analyzing",
             "analyzing",
@@ -1939,8 +2005,10 @@ class LinkCollector:
         dest = self._allocate_destination(link_id, fname, ext)
         temp_path = dest.with_name(dest.name + ".part")
 
+        proxy_url, route_tag, _proxy_label = self._current_proxy_route()
+
         # 0.5) Fast-Fail در صورت غیرقابل‌دسترس بودن دامنه در همین اجرا (جلوگیری از معطلی طولانی!)
-        if self._is_domain_unreachable(domain):
+        if self._is_domain_unreachable(domain, route=route_tag):
             # فقط اگر فایل کامل روی دیسک از قبل وجود ندارد fast-fail کن
             already_complete = (
                 dest.exists()
@@ -1951,11 +2019,17 @@ class LinkCollector:
                 )
             )
             if not already_complete:
-                err = (
-                    f"رد سریع: دامنه {domain} پس از {fa_number(self.domain_fail_fast_threshold)} خطای اتصال متوالی "
-                    "از این سرور در دسترس نیست (احتمال مسدودیت IP Google Colab). "
-                    "از دکمه «خروجی TXT» برای دانلود با اینترنت ایران استفاده کنید."
-                )
+                if route_tag == "proxy":
+                    err = (
+                        f"رد سریع: دامنه {domain} از طریق پروکسی فعال نیز پس از {fa_number(self.domain_fail_fast_threshold)} "
+                        "خطای اتصال متوالی در دسترس نبود. وضعیت کانفیگ را در تب «پروکسی و اتصال» تست کنید."
+                    )
+                else:
+                    err = (
+                        f"رد سریع: دامنه {domain} پس از {fa_number(self.domain_fail_fast_threshold)} خطای اتصال متوالی "
+                        "از این سرور در دسترس نیست (احتمال مسدودیت IP Google Colab). "
+                        "می‌توانید از تب «پروکسی و اتصال» پروکسی اختیاری را روشن کرده و دوباره ادامه دهید."
+                    )
                 cur_part = temp_path.stat().st_size if temp_path.exists() else 0
                 self._update_download_row(link_id, "error", cur_part, expected_size, dest, temp_path, error=err, finished=True)
                 self._record_download_event(link_id, "error", ext, cur_part, expected_size, dest.name, domain, err)
@@ -2036,12 +2110,15 @@ class LinkCollector:
         was_resumed = False
 
         # verify=True همیشه فعال است — هیچ گزینه ناامن TLS ساخته نمی‌شود.
-        with httpx.Client(
-            verify=True,
-            follow_redirects=False,
-            timeout=httpx.Timeout(timeout, connect=min(timeout, 8.0), read=max(timeout, 30.0)),
-            http2=False,
-        ) as client:
+        dl_client_kwargs: dict[str, Any] = {
+            "verify": True,
+            "follow_redirects": False,
+            "timeout": httpx.Timeout(timeout, connect=min(timeout, 15.0 if proxy_url else 8.0), read=max(timeout, 30.0)),
+            "http2": False,
+        }
+        if proxy_url:
+            dl_client_kwargs["proxy"] = proxy_url
+        with httpx.Client(**dl_client_kwargs) as client:
             for attempt in range(3):
                 if self.stop_event.is_set():
                     self._update_download_row(link_id, "paused", resume_from, expected_size, dest, temp_path)
@@ -2071,7 +2148,7 @@ class LinkCollector:
 
                             sc = int(resp.status_code)
                             # اتصال TCP به سرور با موفقیت برقرار شد -> شمارنده خطای متوالی دامنه صفر شود
-                            self._mark_domain_ok(domain, elapsed_ms=int((time.monotonic() - t_start) * 1000))
+                            self._mark_domain_ok(domain, elapsed_ms=int((time.monotonic() - t_start) * 1000), route=route_tag)
                             if sc == 429:
                                 if attempt < 2:
                                     wait_s = _parse_retry_after(resp.headers.get("retry-after"), 10.0)
@@ -2332,20 +2409,36 @@ class LinkCollector:
                         self.add_log(f"[#{link_id}] [{domain}] TLS rejected: {redact_url(url)}", "ERROR")
                         return "error", session_bytes
                     exc_name = type(exc).__name__
-                    if isinstance(exc, httpx.ConnectTimeout):
-                        # در صورت عدم پاسخ TCP (مثلاً محدودیت IP سرور در Colab)، فقط یک بار تلاش مجدد انجام شود
-                        if attempt < 1 and not self.stop_event.is_set() and not self._is_domain_unreachable(domain):
+                    if isinstance(exc, httpx.ProxyError):
+                        if attempt < 1 and not self.stop_event.is_set() and not self._is_domain_unreachable(domain, route=route_tag):
                             if self.stop_event.wait(1.0):
                                 self._update_download_row(link_id, "paused", resume_from, expected_size, dest, temp_path)
                                 return "paused", session_bytes
                             continue
-                        self._mark_domain_conn_failure(domain)
-                        err = (
-                            "اتصال به سرور برقرار نشد (Timeout) — ممکن است سرور کند باشد "
-                            "یا دسترسی از IP Google Colab را مسدود کرده باشد."
+                        self._mark_domain_conn_failure(domain, route=route_tag)
+                        err = redact_text_secrets(
+                            f"خطا در ارتباط از طریق پروکسی (تب «پروکسی و اتصال» را بررسی کنید): {exc}"
                         )
+                    elif isinstance(exc, httpx.ConnectTimeout):
+                        # در صورت عدم پاسخ TCP (مثلاً محدودیت IP سرور در Colab)، فقط یک بار تلاش مجدد انجام شود
+                        if attempt < 1 and not self.stop_event.is_set() and not self._is_domain_unreachable(domain, route=route_tag):
+                            if self.stop_event.wait(1.0):
+                                self._update_download_row(link_id, "paused", resume_from, expected_size, dest, temp_path)
+                                return "paused", session_bytes
+                            continue
+                        self._mark_domain_conn_failure(domain, route=route_tag)
+                        if route_tag == "proxy":
+                            err = (
+                                "اتصال از طریق پروکسی برقرار نشد (Timeout) — "
+                                "وضعیت کانفیگ را در تب «پروکسی و اتصال» تست کنید."
+                            )
+                        else:
+                            err = (
+                                "اتصال به سرور برقرار نشد (Timeout) — ممکن است سرور کند باشد "
+                                "یا دسترسی از IP Google Colab را مسدود کرده باشد."
+                            )
                     elif isinstance(exc, DNSResolutionError):
-                        self._mark_domain_conn_failure(domain)
+                        self._mark_domain_conn_failure(domain, route=route_tag)
                         err = redact_text_secrets(str(exc))
                     elif isinstance(exc, httpx.ReadTimeout):
                         if attempt < 2 and not self.stop_event.is_set():
@@ -2355,13 +2448,13 @@ class LinkCollector:
                             continue
                         err = "مهلت دریافت پاسخ از سرور به پایان رسید (Read Timeout)."
                     else:
-                        if attempt < 2 and not self.stop_event.is_set() and not self._is_domain_unreachable(domain):
+                        if attempt < 2 and not self.stop_event.is_set() and not self._is_domain_unreachable(domain, route=route_tag):
                             if self.stop_event.wait(1.0 * (attempt + 1)):
                                 self._update_download_row(link_id, "paused", resume_from, expected_size, dest, temp_path)
                                 return "paused", session_bytes
                             continue
                         if isinstance(exc, httpx.ConnectError):
-                            self._mark_domain_conn_failure(domain)
+                            self._mark_domain_conn_failure(domain, route=route_tag)
                             err = redact_text_secrets(f"خطا در برقراری اتصال به سرور: {exc}")
                         else:
                             err = redact_text_secrets(f"خطای دانلود: {exc}")
@@ -2428,7 +2521,9 @@ class LinkCollector:
                 "current_file": "",
             }
         self.set_step("download", "running")
-        self.set_status(f"در حال دانلود {fa_number(total)} فایل انتخاب‌شده ...")
+        _p_url, _p_route, _p_lbl = self._current_proxy_route()
+        route_note = f" (از طریق پروکسی: {_p_lbl})" if _p_route == "proxy" else ""
+        self.set_status(f"در حال دانلود {fa_number(total)} فایل انتخاب‌شده{route_note} ...")
         self.save_checkpoint(
             "downloading",
             "downloading",
@@ -2436,7 +2531,11 @@ class LinkCollector:
             extra={"download_params": dl_params},
         )
         self.append_history("ادامه دانلود" if is_resume else "شروع دانلود", "دانلود", f"{fa_number(total)} فایل")
-        self.add_log(f"Download batch started: count={total}, concurrency={concurrency}", "INFO")
+        self.add_log(
+            f"Download batch started: count={total}, concurrency={concurrency}, "
+            f"via={'proxy ' + _p_lbl if _p_route == 'proxy' else 'direct'}",
+            "INFO",
+        )
 
         done = 0
         try:
@@ -2530,15 +2629,23 @@ class LinkCollector:
                 with self.lock:
                     self.progress = 100.0
                     rs = dict(self.run_stats)
-                    unr_domains = sorted(self._unreachable_domains)
+                unr_domains = self._unreachable_domain_names()
+                _, _end_route, _ = self._current_proxy_route()
                 ok_total = int(rs["downloaded"]) + int(rs["already"])
                 err_total = int(rs["errors"])
-                unr_hint = (
-                    f" دامنه‌های غیرقابل‌دسترس از این سرور: {', '.join(unr_domains)} "
-                    "(می‌توانید با «خروجی TXT» روی اینترنت ایران دانلود کنید)."
-                    if unr_domains
-                    else ""
-                )
+                if unr_domains:
+                    if _end_route == "proxy":
+                        unr_hint = (
+                            f" دامنه‌های غیرقابل‌دسترس از طریق پروکسی: {', '.join(unr_domains)} "
+                            "(وضعیت کانفیگ را در تب «پروکسی و اتصال» تست کنید)."
+                        )
+                    else:
+                        unr_hint = (
+                            f" دامنه‌های غیرقابل‌دسترس از این سرور: {', '.join(unr_domains)} "
+                            "(می‌توانید از تب «پروکسی و اتصال» پروکسی اختیاری را فعال کرده و ادامه دهید)."
+                        )
+                else:
+                    unr_hint = ""
                 if err_total > 0 and ok_total == 0:
                     self.set_step("download", "error")
                     summary_msg = (
@@ -3175,7 +3282,9 @@ class LinkCollector:
                     "bytes_fa": human_size(rs_now["bytes_downloaded"]),
                 },
                 "filter_config": dict(self.last_filter_config),
-                "unreachable_domains": sorted(self._unreachable_domains),
+                "unreachable_domains": self._unreachable_domain_names(),
+                "proxy_active": bool(self._current_proxy_route()[0]),
+                "proxy_label": self._current_proxy_route()[2],
                 "discovered_extensions": agg["discovered_extensions"],
                 "status_rows": agg["status_rows"],
                 "extension_rows": agg["extension_rows"],

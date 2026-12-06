@@ -13,6 +13,7 @@ DGS — سیستم یکپارچه جمع‌آوری داده (Data Gathering Sys
 from __future__ import annotations
 
 import argparse
+from contextlib import asynccontextmanager
 import json
 import socket
 import threading
@@ -39,6 +40,8 @@ from dgs.gradio_bridge import (
     mount_gradio_if_available,
     open_gradio_share_tunnel,
 )
+from dgs.proxy import ProxyManager
+from dgs.security import SSRFBlockedError
 from dgs.storage import list_dgs_archives
 from dgs.utils import COMMON_EXTENSION_CHOICES, redact_text_secrets
 
@@ -135,6 +138,31 @@ class LinksDownloadRequest(BaseModel):
     enforce_extension_filter: bool = False
 
 
+class ProxyConfigRequest(BaseModel):
+    uri: str = Field(..., min_length=1, max_length=4096)
+    apply_to_links: bool = True
+    enable: bool = False
+    auto_install_xray: bool = True
+
+
+class ProxyToggleRequest(BaseModel):
+    enabled: bool
+    apply_to_links: bool | None = None
+    auto_install_xray: bool = True
+
+
+class ProxyClearRequest(BaseModel):
+    confirmed: bool = False
+
+
+class ProxyTestRequest(BaseModel):
+    url: str = Field(
+        default="https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf",
+        max_length=2048,
+    )
+    timeout: float | str = 15
+
+
 # -----------------------------------------------------------------------------
 # سازنده اپلیکیشن
 # -----------------------------------------------------------------------------
@@ -148,14 +176,31 @@ def create_app(
 ) -> FastAPI:
     cfg = storage_config or init_storage_config(auto_mount_drive=auto_mount_drive)
     diagnostics = DiagnosticsLogger(cfg)
+    proxy_manager = ProxyManager(cfg, diagnostics=diagnostics, ssrf_validator=ssrf_validator)
     telegram = TelegramArchiver(cfg, diagnostics=diagnostics)
-    links = LinkCollector(cfg, ssrf_validator=ssrf_validator, diagnostics=diagnostics)
+    links = LinkCollector(
+        cfg,
+        ssrf_validator=ssrf_validator,
+        diagnostics=diagnostics,
+        proxy_manager=proxy_manager,
+    )
+
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI):
+        try:
+            yield
+        finally:
+            try:
+                proxy_manager.shutdown()
+            except Exception:
+                pass
 
     api = FastAPI(
         title=__app_name__,
         version=__version__,
         docs_url="/api/docs",
         redoc_url=None,
+        lifespan=_lifespan,
     )
 
     api.add_middleware(
@@ -169,10 +214,11 @@ def create_app(
     # ذخیره نمونه‌ها روی state برای دسترسی در تست‌ها
     api.state.config = cfg
     api.state.diagnostics = diagnostics
+    api.state.proxy = proxy_manager
     api.state.telegram = telegram
     api.state.links = links
 
-    diagnostics.write_snapshot(telegram=telegram, links=links, reason="startup")
+    diagnostics.write_snapshot(telegram=telegram, links=links, proxy=proxy_manager, reason="startup")
 
     @api.exception_handler(Exception)
     async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
@@ -185,7 +231,7 @@ def create_app(
             message=str(exc),
             traceback_tail=tb_tail,
         )
-        diagnostics.write_snapshot(telegram=telegram, links=links, reason="api_500")
+        diagnostics.write_snapshot(telegram=telegram, links=links, proxy=proxy_manager, reason="api_500")
         return JSONResponse(
             status_code=500,
             content={"detail": redact_text_secrets(f"خطای داخلی سرور ثبت شد: {exc}")},
@@ -205,6 +251,7 @@ def create_app(
             "extension_choices": [{"label": lbl, "value": val} for lbl, val in COMMON_EXTENSION_CHOICES],
             "archives": list_dgs_archives(cfg.storage_root),
             "diagnostics": diagnostics.status_summary(),
+            "proxy": proxy_manager.snapshot(),
             "telegram": telegram.snapshot(),
             "links": links.snapshot(),
         }
@@ -552,6 +599,79 @@ def create_app(
             },
         )
 
+    # ---------- پروکسی اختیاری خروجی ----------
+
+    @api.get("/api/proxy/state")
+    def proxy_state() -> dict[str, Any]:
+        return proxy_manager.snapshot()
+
+    @api.post("/api/proxy/config")
+    def proxy_config(req: ProxyConfigRequest) -> dict[str, Any]:
+        try:
+            res = proxy_manager.configure(
+                raw_uri=req.uri,
+                apply_to_links=req.apply_to_links,
+                enable=req.enable,
+                auto_install_xray=req.auto_install_xray,
+            )
+            return res
+        except ValueError as exc:
+            raise _safe_error(exc, 422) from exc
+        except Exception as exc:
+            raise _safe_error(exc, 400) from exc
+
+    @api.post("/api/proxy/toggle")
+    def proxy_toggle(req: ProxyToggleRequest) -> dict[str, Any]:
+        try:
+            return proxy_manager.set_enabled(
+                enabled=req.enabled,
+                apply_to_links=req.apply_to_links,
+                auto_install_xray=req.auto_install_xray,
+            )
+        except ValueError as exc:
+            raise _safe_error(exc, 422) from exc
+        except Exception as exc:
+            raise _safe_error(exc, 400) from exc
+
+    @api.post("/api/proxy/clear")
+    def proxy_clear(req: ProxyClearRequest) -> dict[str, Any]:
+        if not req.confirmed:
+            raise HTTPException(
+                status_code=400,
+                detail="برای پاک‌کردن کانفیگ پروکسی ابتدا دکمه تایید درون‌صفحه‌ای را بزنید.",
+            )
+        return proxy_manager.clear_config()
+
+    @api.post("/api/proxy/install-xray")
+    def proxy_install_xray() -> dict[str, Any]:
+        try:
+            path = proxy_manager.ensure_xray_binary()
+            ver = proxy_manager.get_xray_version(path)
+            return {
+                "message": f"هسته رسمی Xray-core آماده است{f' ({ver})' if ver else ''}.",
+                "state": proxy_manager.snapshot(),
+            }
+        except Exception as exc:
+            raise _safe_error(exc, 400) from exc
+
+    @api.post("/api/proxy/test")
+    def proxy_test(req: ProxyTestRequest) -> dict[str, Any]:
+        try:
+            try:
+                tout = float(req.timeout)
+            except (TypeError, ValueError):
+                tout = 15.0
+            res = proxy_manager.test_connection(test_url=req.url, timeout=tout)
+            return {**res, "state": proxy_manager.snapshot()}
+        except SSRFBlockedError as exc:
+            raise _safe_error(exc, 403) from exc
+        except ValueError as exc:
+            raise _safe_error(exc, 422) from exc
+        except Exception as exc:
+            raise _safe_error(exc, 400) from exc
+
+    # ---------- عیب‌یابی ----------
+
     @api.get("/api/diagnostics/status")
     def diag_status() -> dict[str, Any]:
         return diagnostics.status_summary()
@@ -562,6 +682,7 @@ def create_app(
         report = diagnostics.write_snapshot(
             telegram=telegram,
             links=links,
+            proxy=proxy_manager,
             reason="manual_button",
             folder_copy_dir=folder_copy,
         )
@@ -575,7 +696,12 @@ def create_app(
 
     @api.get("/api/diagnostics/download")
     def diag_download(fmt: str = Query(default="txt")) -> Response:
-        report = diagnostics.write_snapshot(telegram=telegram, links=links, reason="manual_download")
+        report = diagnostics.write_snapshot(
+            telegram=telegram,
+            links=links,
+            proxy=proxy_manager,
+            reason="manual_download",
+        )
         if fmt.lower() == "json":
             payload = json.dumps(report, ensure_ascii=False, indent=2).encode("utf-8")
             return Response(
@@ -741,11 +867,13 @@ def launch_server(
     except KeyboardInterrupt:
         print("\n[DGS] توقف ایمن سرور در حال انجام است ...", flush=True)
         try:
+            fastapi_app.state.proxy.shutdown()
             fastapi_app.state.telegram.sync_to_drive()
             fastapi_app.state.links.sync_to_drive()
             fastapi_app.state.diagnostics.write_snapshot(
                 telegram=fastapi_app.state.telegram,
                 links=fastapi_app.state.links,
+                proxy=fastapi_app.state.proxy,
                 reason="shutdown",
             )
         except Exception:

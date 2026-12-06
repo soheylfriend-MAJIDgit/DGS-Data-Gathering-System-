@@ -95,6 +95,7 @@ class DiagnosticsLogger:
                 "fastapi": _pkg_version("fastapi"),
                 "uvicorn": _pkg_version("uvicorn"),
                 "httpx": _pkg_version("httpx"),
+                "socksio": _pkg_version("socksio"),
                 "gradio": _pkg_version("gradio"),
                 "telethon": _pkg_version("telethon"),
             },
@@ -246,6 +247,7 @@ class DiagnosticsLogger:
         *,
         telegram: Any = None,
         links: Any = None,
+        proxy: Any = None,
         reason: str = "manual",
     ) -> dict[str, Any]:
         """ساخت گزارش کامل JSON بدون هیچ‌گونه اطلاعات محرمانه یا شخصی."""
@@ -303,6 +305,7 @@ class DiagnosticsLogger:
                     },
                     "filter_config": ls.get("filter_config"),
                     "unreachable_domains": ls.get("unreachable_domains", []),
+                    "proxy_active": bool(ls.get("proxy_active")),
                     "recent_history": (ls.get("history") or [])[:15],
                     "recent_logs": [redact_text_secrets(x) for x in raw_logs[-150:]],
                 }
@@ -326,6 +329,42 @@ class DiagnosticsLogger:
             except Exception as exc:
                 telegram_block = {"snapshot_error": redact_text_secrets(str(exc))}
 
+        proxy_block: dict[str, Any] | None = None
+        if proxy is not None:
+            try:
+                ps = proxy.snapshot()
+                parsed_safe = ps.get("parsed_safe") or {}
+                lt = ps.get("last_test") or {}
+                # عمداً هیچ UUID، رمز، URI خام یا پارامتر حساس پروکسی ثبت نمی‌شود
+                proxy_block = {
+                    "configured": bool(ps.get("configured")),
+                    "enabled": bool(ps.get("enabled")),
+                    "running": bool(ps.get("running")),
+                    "apply_to_links": bool(ps.get("apply_to_links")),
+                    "active_for_links": bool(ps.get("active_for_links")),
+                    "kind": ps.get("kind"),
+                    "protocol": parsed_safe.get("protocol"),
+                    "network": parsed_safe.get("network"),
+                    "security": parsed_safe.get("security"),
+                    "tls_strict": True,
+                    "xray_available": bool(ps.get("xray_available")),
+                    "xray_version": ps.get("xray_version"),
+                    "last_error": redact_text_secrets(ps.get("last_error")) if ps.get("last_error") else None,
+                    "last_test": (
+                        {
+                            "ok": bool(lt.get("ok")),
+                            "tested_at": lt.get("tested_at"),
+                            "status_code": lt.get("status_code"),
+                            "elapsed_ms": lt.get("elapsed_ms"),
+                            "url_safe": lt.get("url_safe"),
+                        }
+                        if lt
+                        else None
+                    ),
+                }
+            except Exception as exc:
+                proxy_block = {"snapshot_error": redact_text_secrets(str(exc))}
+
         return {
             "schema": "dgs-diagnostics/v1",
             "generated_at": now_iso,
@@ -335,6 +374,7 @@ class DiagnosticsLogger:
             "domain_summary": domain_summary,
             "links_module": links_block,
             "telegram_module": telegram_block,
+            "proxy_module": proxy_block,
             "recent_issues": recent_issues,
             "recent_api_errors": recent_api_errors,
             "files": {
@@ -359,7 +399,7 @@ class DiagnosticsLogger:
             f"python={env.get('python')}  ({env.get('platform')})",
             f"Packages:           fastapi={pkgs.get('fastapi')}  httpx={pkgs.get('httpx')}  "
             f"gradio={pkgs.get('gradio')}  telethon={pkgs.get('telethon')}",
-            "Security note:      Secrets, API hashes, phones & sensitive URL tokens are redacted.",
+            "Security note:      Secrets, API hashes, phones, proxy UUIDs/passwords & URL tokens are redacted.",
             "========================================================================",
             "",
         ]
@@ -426,6 +466,25 @@ class DiagnosticsLogger:
                 )
             lines.append("")
 
+        pm = report.get("proxy_module")
+        if isinstance(pm, dict):
+            lt = pm.get("last_test") or {}
+            lt_txt = (
+                f"ok={lt.get('ok')} http={lt.get('status_code')} {lt.get('elapsed_ms')}ms"
+                if lt
+                else "none"
+            )
+            lines.extend(
+                [
+                    "[PROXY MODULE (OPTIONAL, REDACTED)]",
+                    f"  Configured: {pm.get('configured')} | enabled={pm.get('enabled')} | running={pm.get('running')} | apply_to_links={pm.get('apply_to_links')}",
+                    f"  Transport:  kind={pm.get('kind')} protocol={pm.get('protocol')} net={pm.get('network')} sec={pm.get('security')} tls_strict={pm.get('tls_strict')}",
+                    f"  Xray-core:  available={pm.get('xray_available')} version={pm.get('xray_version')}",
+                    f"  Last test:  {lt_txt}",
+                    "",
+                ]
+            )
+
         tm = report.get("telegram_module")
         if isinstance(tm, dict):
             lines.extend(
@@ -455,11 +514,12 @@ class DiagnosticsLogger:
         *,
         telegram: Any = None,
         links: Any = None,
+        proxy: Any = None,
         reason: str = "auto",
         folder_copy_dir: Path | None = None,
     ) -> dict[str, Any]:
         """ذخیره اتمیک latest_diagnostics.json و latest_diagnostics.txt در Google Drive / مسیر محلی."""
-        report = self.build_report(telegram=telegram, links=links, reason=reason)
+        report = self.build_report(telegram=telegram, links=links, proxy=proxy, reason=reason)
         json_text = json.dumps(report, ensure_ascii=False, indent=2)
         txt_text = self.format_text_report(report)
 

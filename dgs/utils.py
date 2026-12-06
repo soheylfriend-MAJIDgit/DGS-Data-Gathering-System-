@@ -175,6 +175,10 @@ COMMON_EXTENSION_CHOICES = [
 ]
 
 URL_IN_TEXT_RE = re.compile(r"https?://[^\s<>'\"`)\]}]+", re.IGNORECASE)
+PROXY_URI_IN_TEXT_RE = re.compile(
+    r"(?:vless|vmess|trojan|ss|socks5h?|socks4a?)://[^\s<>'\"`)\]}]+",
+    re.IGNORECASE,
+)
 DOUBLE_EXT_SUFFIXES = (".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst")
 
 
@@ -522,11 +526,42 @@ def redact_url(url: str | None) -> str:
     return urlunsplit((parts.scheme, netloc, parts.path, query, ""))
 
 
+def redact_proxy_uri(uri: str | None) -> str:
+    """سانسور کامل UUID، نام کاربری، رمز عبور و پارامترهای حساس در URIهای پروکسی (VLESS/SOCKS/HTTP)."""
+    if not uri:
+        return ""
+    raw = str(uri).strip()
+    low = raw.lower()
+    if low.startswith(("vmess://", "ss://")):
+        scheme = raw.split("://", 1)[0].lower()
+        return f"{scheme}://REDACTED"
+    try:
+        parts = urlsplit(raw)
+    except Exception:
+        return "[PROXY_REDACTED]"
+    scheme = (parts.scheme or "").lower()
+    netloc = parts.netloc
+    if "@" in netloc:
+        _, host_part = netloc.rsplit("@", 1)
+        netloc = f"REDACTED@{host_part}"
+    query = parts.query
+    if query:
+        sensitive_proxy_keys = {"pbk", "sid", "spx", "password", "pass", "pwd", "id", "uuid", "token", "secret", "auth"}
+        pairs = parse_qsl(query, keep_blank_values=True)
+        redacted_pairs = [
+            (k, "REDACTED") if (k.strip().lower() in sensitive_proxy_keys or _is_sensitive_param(k)) else (k, v)
+            for k, v in pairs
+        ]
+        query = urlencode(redacted_pairs, doseq=True)
+    return urlunsplit((scheme, netloc, parts.path, query, ""))
+
+
 def redact_text_secrets(text: str | None) -> str:
-    """سانسور خودکار تمام URLهای دارای توکن در متن لاگ یا پیام خطا."""
+    """سانسور خودکار تمام URLهای دارای توکن و URIهای پروکسی/VLESS در متن لاگ یا پیام خطا."""
     if not text:
         return ""
-    return URL_IN_TEXT_RE.sub(lambda m: redact_url(m.group(0)), str(text))
+    step1 = URL_IN_TEXT_RE.sub(lambda m: redact_url(m.group(0)), str(text))
+    return PROXY_URI_IN_TEXT_RE.sub(lambda m: redact_proxy_uri(m.group(0)), step1)
 
 
 def normalize_extension_list(

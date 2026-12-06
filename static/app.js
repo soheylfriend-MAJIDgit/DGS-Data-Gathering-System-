@@ -63,6 +63,8 @@
     lkFilterDirty: false,
     lkMismatchDismissedKey: '',
     tgSendingCode: false,
+    pxBusy: false,
+    pxState: null,
     pollInFlight: false,
     searchDebounce: null,
   };
@@ -179,7 +181,7 @@
   // ---------- ناوبری ماژول‌ها و تب‌ها ----------
 
   function switchModule(mod) {
-    if (!['overview', 'telegram', 'links'].includes(mod)) return;
+    if (!['overview', 'telegram', 'links', 'proxy'].includes(mod)) return;
     state.activeModule = mod;
     try { sessionStorage.setItem('dgs-module', mod); } catch (e) {}
 
@@ -772,9 +774,15 @@
     const unrList = s.unreachable_domains || [];
     const unrBanner = $('lk-unreachable-banner');
     if (unrList.length > 0) {
-      $('lk-unreachable-text').textContent =
-        `دامنه ${unrList.join('، ')} از IP این سرور پاسخ نداد (احتمالاً در Google Colab مسدود است). ` +
-        'برای دانلود با اینترنت ایران، فایل TXT لینک‌های انتخاب‌شده را دریافت کنید.';
+      if (s.proxy_active) {
+        $('lk-unreachable-text').textContent =
+          `دامنه ${unrList.join('، ')} از طریق پروکسی فعال نیز پاسخ نداد. ` +
+          'در تب «پروکسی و اتصال» سلامت کانفیگ را تست کنید یا آن را تعویض نمایید.';
+      } else {
+        $('lk-unreachable-text').textContent =
+          `دامنه ${unrList.join('، ')} از IP مستقیم این سرور پاسخ نداد (احتمالاً در Google Colab مسدود است). ` +
+          'می‌توانید از دکمه «تنظیم پروکسی اختیاری» پروکسی را روشن کرده و دوباره ادامه دهید.';
+      }
       unrBanner.classList.remove('hidden');
     } else {
       unrBanner.classList.add('hidden');
@@ -1715,17 +1723,383 @@
     });
   }
 
+  // ---------- رندر و رویدادهای تب پروکسی و اتصال ----------
+
+  function renderProxyState(ps) {
+    if (!ps) return;
+    state.pxState = ps;
+
+    const activeForLinks = Boolean(ps.active_for_links);
+    const running = Boolean(ps.running);
+    const configured = Boolean(ps.configured);
+    const proto = (ps.parsed_safe && ps.parsed_safe.protocol) ? ps.parsed_safe.protocol : '';
+
+    // نقطه زنده روی تب اصلی
+    const navDot = $('nav-dot-px');
+    if (navDot) navDot.classList.toggle('hidden', !running);
+
+    // چیپ وضعیت در نمای کلی و در تب استخراج لینک
+    const ovPill = $('ov-proxy-pill');
+    const ovText = $('ov-proxy-pill-text');
+    const lkPill = $('lk-proxy-pill');
+    const lkText = $('lk-proxy-pill-text');
+    if (ovPill && ovText) {
+      ovPill.classList.toggle('is-active', activeForLinks);
+      ovPill.classList.toggle('is-warn', running && !activeForLinks);
+      ovText.textContent = activeForLinks
+        ? `پروکسی فعال (${proto || 'روشن'})`
+        : running
+          ? 'پروکسی روشن (اعمال روی لینک خاموش)'
+          : 'مستقیم (پروکسی خاموش)';
+    }
+    if (lkPill && lkText) {
+      lkPill.classList.toggle('is-active', activeForLinks);
+      lkPill.classList.toggle('is-warn', running && !activeForLinks);
+      lkText.textContent = activeForLinks
+        ? `پروکسی: فعال (${proto || 'روشن'})`
+        : running
+          ? 'پروکسی: روشن (غیرفعال برای لینک)'
+          : 'پروکسی: خاموش';
+    }
+
+    // تاگل و بج وضعیت
+    const sw = $('px-toggle-switch');
+    const pill = $('px-status-pill');
+    if (sw) {
+      sw.setAttribute('aria-checked', running ? 'true' : 'false');
+      sw.disabled = state.pxBusy || Boolean(ps.xray_installing);
+    }
+    if (pill) {
+      pill.className = `status-pill ${activeForLinks ? 'success' : running ? 'warning' : 'neutral'}`;
+      pill.textContent = activeForLinks ? 'فعال' : running ? 'روشن (بدون اعمال)' : 'خاموش';
+    }
+
+    const statusBox = $('px-status-text');
+    if (statusBox) statusBox.textContent = ps.status_text || 'خاموش — اتصال مستقیم فعال است.';
+
+    const errBox = $('px-error-box');
+    if (errBox) {
+      if (ps.last_error) {
+        errBox.textContent = ps.last_error;
+        errBox.classList.remove('hidden');
+      } else {
+        errBox.textContent = '';
+        errBox.classList.add('hidden');
+      }
+    }
+
+    const applyCb = $('px-apply-links');
+    if (applyCb && !state.pxBusy) {
+      applyCb.checked = Boolean(ps.apply_to_links);
+    }
+
+    const clearAskBtn = $('px-btn-clear-ask');
+    if (clearAskBtn) clearAskBtn.disabled = state.pxBusy || !configured;
+
+    const testBtn = $('px-btn-test');
+    if (testBtn) testBtn.disabled = state.pxBusy || !running;
+
+    // خلاصه سانسورشده کانفیگ
+    const parsedCard = $('px-parsed-card');
+    const parsedGrid = $('px-parsed-grid');
+    const insecureNote = $('px-insecure-note');
+    if (parsedCard && parsedGrid) {
+      const p = ps.parsed_safe;
+      if (configured && p) {
+        const items = [
+          ['پروتکل', p.protocol || '—', true],
+          ['سرور و پورت', `${p.address || '—'}:${p.port || '—'}`, true],
+          ['انتقال / امنیت', `${(p.network || '—').toUpperCase()} · ${(p.security || '—').toUpperCase()}`, true],
+        ];
+        if (p.kind === 'vless') {
+          items.push(['SNI', p.sni || '—', true]);
+          items.push(['Host / Path', `${p.host || '—'} (${p.path || '/'})`, true]);
+          items.push(['UUID (ماسک‌شده)', p.uuid_masked || '****', true]);
+          items.push(['Fingerprint', p.fingerprint || 'پیش‌فرض', true]);
+          if (p.remark) items.push(['برچسب', p.remark, false]);
+        } else {
+          items.push(['احراز هویت', p.has_auth ? 'دارد (ماسک‌شده)' : 'ندارد', false]);
+        }
+        parsedGrid.innerHTML = items
+          .map(([k, v, isLtr]) => (
+            `<div class="proxy-meta-item"><span>${escapeHtml(k)}</span><strong${isLtr ? ' class="ltr-text"' : ''}>${escapeHtml(v)}</strong></div>`
+          ))
+          .join('');
+        parsedCard.classList.remove('hidden');
+        if (insecureNote) {
+          insecureNote.classList.toggle('hidden', !Boolean(p.stripped_insecure_flag));
+        }
+      } else {
+        parsedGrid.innerHTML = '';
+        parsedCard.classList.add('hidden');
+        if (insecureNote) insecureNote.classList.add('hidden');
+      }
+    }
+
+    // وضعیت هسته Xray
+    const xStatus = $('px-xray-status');
+    const xVer = $('px-xray-version');
+    const xEp = $('px-local-endpoint');
+    const xBtn = $('px-btn-install-xray');
+    if (xStatus) {
+      xStatus.textContent = ps.xray_installing
+        ? 'در حال نصب…'
+        : ps.xray_available
+          ? 'آماده (نصب‌شده)'
+          : 'نصب نشده';
+    }
+    if (xVer) {
+      xVer.textContent = ps.xray_version ? ps.xray_version : 'نسخه: نصب نشده (در اولین فعال‌سازی vless خودکار دریافت می‌شود)';
+    }
+    if (xEp) {
+      xEp.textContent = ps.local_endpoint ? ps.local_endpoint : 'غیرفعال';
+    }
+    if (xBtn) {
+      xBtn.disabled = state.pxBusy || Boolean(ps.xray_installing);
+      xBtn.textContent = ps.xray_installing
+        ? 'در حال دریافت و بررسی SHA-256…'
+        : ps.xray_available
+          ? 'بررسی مجدد Xray'
+          : 'نصب خودکار Xray (با SHA-256)';
+    }
+
+    // آخرین نتیجه تست اتصال
+    const testResBox = $('px-test-result');
+    if (testResBox) {
+      const lt = ps.last_test;
+      if (lt) {
+        testResBox.className = `report-box ${lt.ok ? 'success' : 'danger'}`;
+        const codeTxt = lt.status_code ? ` · HTTP ${faDigits(lt.status_code)}` : '';
+        const ctTxt = lt.content_type ? ` · ${lt.content_type}` : '';
+        const msTxt = lt.elapsed_ms != null ? ` · ${faDigits(lt.elapsed_ms)}ms` : '';
+        testResBox.textContent = `${lt.message} (${lt.url_safe || ''}${codeTxt}${ctTxt}${msTxt})`;
+        testResBox.classList.remove('hidden');
+      } else {
+        testResBox.classList.add('hidden');
+      }
+    }
+
+    // لاگ سانسورشده Xray
+    const logBox = $('px-xray-log-box');
+    if (logBox) {
+      const lines = ps.recent_xray_logs || [];
+      logBox.textContent = lines.length
+        ? lines.join('\n')
+        : 'هنوز لاگی از Xray ثبت نشده است.';
+    }
+  }
+
+  function setProxyBusy(busy) {
+    state.pxBusy = busy;
+    ['px-toggle-switch', 'px-btn-save', 'px-btn-save-enable', 'px-btn-install-xray', 'px-btn-test'].forEach((id) => {
+      const el = $(id);
+      if (el) el.disabled = busy;
+    });
+  }
+
+  function bindProxyEvents() {
+    const uriInput = $('px-uri-input');
+    const revealBtn = $('px-btn-reveal');
+    if (revealBtn && uriInput) {
+      revealBtn.addEventListener('click', () => {
+        const show = uriInput.type === 'password';
+        uriInput.type = show ? 'text' : 'password';
+        revealBtn.textContent = show ? 'مخفی' : 'نمایش';
+        revealBtn.setAttribute('aria-pressed', show ? 'true' : 'false');
+      });
+    }
+
+    async function submitProxyConfig(enableNow) {
+      const raw = (uriInput ? uriInput.value : '').trim();
+      if (!raw) {
+        setNotice('px-notice', 'ابتدا لینک کانفیگ (vless:// یا http/https/socks5) را وارد کنید.', 'warning');
+        if (uriInput) uriInput.focus();
+        return;
+      }
+      setProxyBusy(true);
+      setNotice(
+        'px-notice',
+        enableNow
+          ? 'در حال اعتبارسنجی کانفیگ و فعال‌سازی پروکسی (در صورت نیاز Xray با بررسی SHA-256 دریافت می‌شود)…'
+          : 'در حال اعتبارسنجی و ذخیره کانفیگ در حافظه موقت…',
+        'info',
+      );
+      try {
+        const res = await apiFetch('/api/proxy/config', {
+          method: 'POST',
+          body: {
+            uri: raw,
+            apply_to_links: Boolean($('px-apply-links').checked),
+            enable: Boolean(enableNow),
+            auto_install_xray: true,
+          },
+        });
+        // پاک‌کردن ورودی از DOM پس از ارسال تا UUID/رمز روی صفحه نماند
+        if (uriInput) {
+          uriInput.value = '';
+          uriInput.type = 'password';
+        }
+        if (revealBtn) {
+          revealBtn.textContent = 'نمایش';
+          revealBtn.setAttribute('aria-pressed', 'false');
+        }
+        $('px-clear-confirm').classList.add('hidden');
+        setNotice('px-notice', res.message, enableNow ? 'success' : 'info');
+        renderProxyState(res.state);
+      } catch (err) {
+        setNotice('px-notice', `خطا: ${err.message}`, 'danger');
+      } finally {
+        setProxyBusy(false);
+        if (state.pxState) renderProxyState(state.pxState);
+        pollNow();
+      }
+    }
+
+    $('px-btn-save').addEventListener('click', () => submitProxyConfig(false));
+    $('px-btn-save-enable').addEventListener('click', () => submitProxyConfig(true));
+
+    // کلید تاگل روشن/خاموش
+    $('px-toggle-switch').addEventListener('click', async () => {
+      const cur = state.pxState || {};
+      const wantOn = !Boolean(cur.running);
+      if (wantOn && !cur.configured) {
+        const pasted = (uriInput ? uriInput.value : '').trim();
+        if (pasted) {
+          await submitProxyConfig(true);
+          return;
+        }
+        setNotice('px-notice', 'ابتدا کانفیگ پروکسی را در کادر پایین وارد کنید و «ذخیره و فعال‌سازی» را بزنید.', 'warning');
+        if (uriInput) uriInput.focus();
+        return;
+      }
+      setProxyBusy(true);
+      setNotice(
+        'px-notice',
+        wantOn ? 'در حال روشن‌کردن پروکسی…' : 'در حال خاموش‌کردن پروکسی و حذف فایل موقت…',
+        'info',
+      );
+      try {
+        const res = await apiFetch('/api/proxy/toggle', {
+          method: 'POST',
+          body: {
+            enabled: wantOn,
+            apply_to_links: Boolean($('px-apply-links').checked),
+            auto_install_xray: true,
+          },
+        });
+        setNotice('px-notice', res.message, wantOn ? 'success' : 'info');
+        renderProxyState(res.state);
+      } catch (err) {
+        setNotice('px-notice', `خطا: ${err.message}`, 'danger');
+      } finally {
+        setProxyBusy(false);
+        if (state.pxState) renderProxyState(state.pxState);
+        pollNow();
+      }
+    });
+
+    // تغییر چک‌باکس اعمال روی لینک‌ها
+    $('px-apply-links').addEventListener('change', async () => {
+      const cur = state.pxState || {};
+      if (!cur.configured) return;
+      setProxyBusy(true);
+      try {
+        const res = await apiFetch('/api/proxy/toggle', {
+          method: 'POST',
+          body: {
+            enabled: Boolean(cur.running),
+            apply_to_links: Boolean($('px-apply-links').checked),
+            auto_install_xray: false,
+          },
+        });
+        setNotice('px-notice', res.message, 'info');
+        renderProxyState(res.state);
+      } catch (err) {
+        setNotice('px-notice', `خطا: ${err.message}`, 'danger');
+      } finally {
+        setProxyBusy(false);
+        if (state.pxState) renderProxyState(state.pxState);
+      }
+    });
+
+    // پاک‌کردن با تأیید درون‌خطی (بدون Modal!)
+    $('px-btn-clear-ask').addEventListener('click', () => {
+      $('px-clear-confirm').classList.remove('hidden');
+    });
+    $('px-btn-clear-no').addEventListener('click', () => {
+      $('px-clear-confirm').classList.add('hidden');
+    });
+    $('px-btn-clear-yes').addEventListener('click', async () => {
+      setProxyBusy(true);
+      try {
+        const res = await apiFetch('/api/proxy/clear', {
+          method: 'POST',
+          body: { confirmed: true },
+        });
+        $('px-clear-confirm').classList.add('hidden');
+        if (uriInput) uriInput.value = '';
+        setNotice('px-notice', res.message, 'warning');
+        renderProxyState(res.state);
+      } catch (err) {
+        setNotice('px-notice', `خطا: ${err.message}`, 'danger');
+      } finally {
+        setProxyBusy(false);
+        if (state.pxState) renderProxyState(state.pxState);
+        pollNow();
+      }
+    });
+
+    // بررسی / نصب خودکار هسته Xray
+    $('px-btn-install-xray').addEventListener('click', async () => {
+      setProxyBusy(true);
+      setNotice('px-notice', 'در حال بررسی/دریافت هسته رسمی Xray-core از GitHub با تأیید SHA-256…', 'info');
+      try {
+        const res = await apiFetch('/api/proxy/install-xray', { method: 'POST' });
+        setNotice('px-notice', res.message, 'success');
+        renderProxyState(res.state);
+      } catch (err) {
+        setNotice('px-notice', `خطا: ${err.message}`, 'danger');
+      } finally {
+        setProxyBusy(false);
+        if (state.pxState) renderProxyState(state.pxState);
+        pollNow();
+      }
+    });
+
+    // تست اتصال از طریق پروکسی
+    $('px-btn-test').addEventListener('click', async () => {
+      const targetUrl = ($('px-test-url').value || '').trim();
+      setProxyBusy(true);
+      setNotice('px-notice', 'در حال تست اتصال از طریق پروکسی فعال…', 'info');
+      try {
+        const res = await apiFetch('/api/proxy/test', {
+          method: 'POST',
+          body: { url: targetUrl, timeout: 20 },
+        });
+        setNotice('px-notice', res.message, res.ok ? 'success' : 'warning');
+        renderProxyState(res.state);
+      } catch (err) {
+        setNotice('px-notice', `خطا: ${err.message}`, 'danger');
+      } finally {
+        setProxyBusy(false);
+        if (state.pxState) renderProxyState(state.pxState);
+      }
+    });
+  }
+
   // ---------- Polling زنده ----------
 
   async function pollNow() {
     if (state.pollInFlight) return;
     state.pollInFlight = true;
     try {
-      const [tg, lk] = await Promise.all([
+      const [tg, lk, px] = await Promise.all([
         apiFetch('/api/telegram/state'),
         apiFetch('/api/links/state'),
+        apiFetch('/api/proxy/state'),
       ]);
       updateOverviewCards(tg, lk);
+      renderProxyState(px);
       if (state.activeModule === 'telegram') renderTelegramState(tg);
       if (state.activeModule === 'links') renderLinksState(lk);
     } catch (e) {
@@ -1784,6 +2158,7 @@
 
     bindTelegramEvents();
     bindLinksEvents();
+    bindProxyEvents();
 
     // بارگذاری اولیه اطلاعات کلی
     try {
@@ -1802,6 +2177,7 @@
 
       renderArchivesTable(ov.archives || []);
       updateOverviewCards(ov.telegram, ov.links);
+      renderProxyState(ov.proxy);
       renderTelegramState(ov.telegram);
       renderLinksState(ov.links);
     } catch (e) {}
@@ -1813,7 +2189,7 @@
       const savedLkTab = sessionStorage.getItem('dgs-lk-tab');
       if (savedTgTab) switchTgTab(savedTgTab);
       if (savedLkTab) switchLkTab(savedLkTab);
-      if (savedMod && ['overview', 'telegram', 'links'].includes(savedMod)) {
+      if (savedMod && ['overview', 'telegram', 'links', 'proxy'].includes(savedMod)) {
         switchModule(savedMod);
       }
     } catch (e) {}
