@@ -802,6 +802,7 @@
 
               <div class="btn-row">
                 <button id="lk-btn-apply-filter" type="button" class="btn primary">اعمال فیلتر روی انتخاب‌ها</button>
+                <span id="lk-filter-dirty-hint" class="filter-dirty-hint hidden">فیلتر تغییر کرده؛ برای اعمال روی چک‌باکس‌ها کلیک کنید</span>
               </div>
             </section>
 
@@ -881,6 +882,19 @@
                 <button id="lk-page-prev" type="button" class="btn btn-xs">صفحه قبل</button>
                 <span id="lk-page-info">صفحه ۱ از ۱</span>
                 <button id="lk-page-next" type="button" class="btn btn-xs">صفحه بعد</button>
+              </div>
+
+              <!-- هشدار و تأیید درون‌خطی مغایرت پسوندهای انتخاب‌شده با فیلتر کارت ۳ (بدون Modal) -->
+              <div id="lk-dl-mismatch-box" class="inline-confirm warning-confirm hidden" role="region" aria-label="هشدار مغایرت پسوندهای انتخاب‌شده">
+                <div class="inline-confirm-text">
+                  <strong id="lk-dl-mismatch-title">در میان لینک‌های انتخاب‌شده، پسوندهای خارج از فیلتر وجود دارد.</strong>
+                  <span id="lk-dl-mismatch-detail" class="muted-line"></span>
+                </div>
+                <div class="inline-confirm-actions">
+                  <button id="lk-btn-dl-only-filtered" type="button" class="btn primary btn-sm">فقط پسوندهای فیلتر را دانلود کن</button>
+                  <button id="lk-btn-dl-anyway" type="button" class="btn btn-sm">دانلود همه انتخاب‌های جدول</button>
+                  <button id="lk-btn-dl-cancel-mismatch" type="button" class="btn btn-sm">انصراف</button>
+                </div>
               </div>
 
               <div class="download-footer">

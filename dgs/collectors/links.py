@@ -90,6 +90,7 @@ DOWNLOAD_STATUS_LABELS: dict[str, str] = {
     "paused": "متوقف‌شده (قابل ادامه)",
     "skipped_size": "ردشده (بازه حجم)",
     "skipped_html": "ردشده (پاسخ HTML)",
+    "skipped_ext": "ردشده (پسوند غیرمجاز)",
     "blocked_ssrf": "مسدود (آدرس داخلی)",
     "tls_error": "خطای گواهی TLS",
     "rate_limited": "محدودیت نرخ (۴۲۹)",
@@ -1516,24 +1517,90 @@ class LinkCollector:
         self.add_log(f"Filter applied: matched={len(matched_ids)}, exts={sorted(exts)}", "INFO")
         return {"selected_count": len(matched_ids), "message": msg}
 
+    @staticmethod
+    def _build_link_filter_clauses(
+        search: str = "",
+        status_filter: str = "all",
+        extension_filter: str = "all",
+        only_selected: bool = False,
+        table_alias: str = "l.",
+    ) -> tuple[list[str], list[Any], bool]:
+        """ساخت شرط‌های WHERE مشترک برای جدول لینک‌ها و انتخاب گروهی مطابق فیلتر."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        has_active_filter = False
+        p = table_alias
+
+        if status_filter and status_filter != "all":
+            has_active_filter = True
+            if status_filter == "issues":
+                clauses.append(
+                    f"{p}analysis_status IN ('auth_required','expired','rate_limited','blocked_ssrf','tls_error','timeout','error')"
+                )
+            else:
+                clauses.append(f"{p}analysis_status = ?")
+                params.append(status_filter)
+
+        if extension_filter and extension_filter != "all":
+            has_active_filter = True
+            if extension_filter == "none":
+                clauses.append(f"({p}extension IS NULL OR {p}extension = '')")
+            else:
+                ext_norm = extension_filter if extension_filter.startswith(".") else f".{extension_filter}"
+                clauses.append(f"LOWER({p}extension) = ?")
+                params.append(ext_norm.lower())
+
+        if only_selected:
+            clauses.append(f"{p}selected = 1")
+
+        if search and search.strip():
+            has_active_filter = True
+            needle = f"%{search.strip().lower()}%"
+            clauses.append(
+                f"(LOWER(COALESCE({p}domain,'')) LIKE ? OR LOWER(COALESCE({p}filename,'')) LIKE ? "
+                f"OR LOWER(COALESCE({p}normalized_url,'')) LIKE ? OR LOWER(COALESCE({p}mime_type,'')) LIKE ? "
+                f"OR LOWER(COALESCE({p}error,'')) LIKE ?)"
+            )
+            params.extend([needle, needle, needle, needle, needle])
+
+        return clauses, params, has_active_filter
+
     def update_selection(
         self,
         ids: list[int] | None = None,
         selected: bool = True,
         mode: str = "ids",  # "ids" | "all" | "none" | "direct"
+        search: str = "",
+        status_filter: str = "all",
+        extension_filter: str = "all",
     ) -> dict[str, Any]:
-        """به‌روزرسانی انتخاب ردیف‌ها بدون تداخل با Polling."""
+        """به‌روزرسانی انتخاب ردیف‌ها با احترام به فیلتر فعال جدول و بدون تداخل با Polling."""
         conn = self._ensure_db()
         val = 1 if selected else 0
+        clauses, params, filtered = self._build_link_filter_clauses(
+            search=search,
+            status_filter=status_filter,
+            extension_filter=extension_filter,
+            only_selected=False,
+            table_alias="",
+        )
         with self.db_lock:
             if mode == "all":
-                conn.execute(
-                    "UPDATE links SET selected = 1 WHERE analysis_status NOT IN ('blocked_ssrf', 'tls_error')"
-                )
-            elif mode == "none":
+                all_clauses = [*clauses, "analysis_status NOT IN ('blocked_ssrf', 'tls_error')"]
+                where_sql = " AND ".join(all_clauses)
                 conn.execute("UPDATE links SET selected = 0")
+                conn.execute(f"UPDATE links SET selected = 1 WHERE {where_sql}", params)
+            elif mode == "none":
+                if filtered:
+                    where_sql = " AND ".join(clauses)
+                    conn.execute(f"UPDATE links SET selected = 0 WHERE {where_sql}", params)
+                else:
+                    conn.execute("UPDATE links SET selected = 0")
             elif mode == "direct":
-                conn.execute("UPDATE links SET selected = CASE WHEN direct_download = 1 THEN 1 ELSE 0 END")
+                dir_clauses = [*clauses, "direct_download = 1"]
+                where_sql = " AND ".join(dir_clauses)
+                conn.execute("UPDATE links SET selected = 0")
+                conn.execute(f"UPDATE links SET selected = 1 WHERE {where_sql}", params)
             elif ids:
                 clean_ids = [int(i) for i in ids]
                 for start in range(0, len(clean_ids), 500):
@@ -1549,7 +1616,7 @@ class LinkCollector:
         with self.lock:
             self.steps["filter"] = "done" if sel_count > 0 else "pending"
         self._bump_selection_rev()
-        return {"selected_count": sel_count}
+        return {"selected_count": sel_count, "filtered": filtered}
 
     # ---------- مرحله ۴: دانلود هوشمند و قابل ادامه (Resumable) ----------
 
@@ -1660,17 +1727,34 @@ class LinkCollector:
         max_bytes: int,
         unlimited: bool,
         direct_only: bool,
+        allowed_exts: set[str] | None = None,
     ) -> tuple[str, int]:
         """دانلود امن، اتمیک و قابل ادامه یک لینک."""
         link_id = int(row["id"])
         url = str(row["final_url"] or row["original_url"])
         domain = str(row["domain"] or "")
-        ext = row["extension"] or extract_url_extension(url) or ""
+        ext = (row["extension"] or extract_url_extension(url) or "").strip().lower()
         fname = row["filename"] or extract_url_filename(url) or f"file_{link_id}{ext}"
         expected_size = int(row["content_length"]) if row["content_length"] is not None else None
         etag = row["etag"]
         last_modified = row["last_modified"]
         prev_dl_status = row.get("dl_status") or ""
+        enforce_ext = bool(allowed_exts and "*" not in allowed_exts)
+        allowed_label = "، ".join(e.upper() for e in sorted(allowed_exts)) if enforce_ext and allowed_exts else ""
+
+        # 0) بررسی اولیه پسوند مجاز پیش از تخصیص فایل یا تماس شبکه
+        if enforce_ext and allowed_exts is not None:
+            row_status = str(row.get("analysis_status") or "pending")
+            if ext and ext not in allowed_exts:
+                err = f"پسوند {ext.upper()} جزو پسوندهای مجاز ({allowed_label}) نیست؛ رد شد."
+                self._record_download_event(link_id, "skipped_ext", ext, 0, expected_size, fname, domain, err)
+                self.add_log(f"[#{link_id}] Skipped (disallowed ext {ext}): {fname}", "INFO")
+                return "skipped_ext", 0
+            if not ext and row_status != "pending":
+                err = f"فایل بدون پسوند معتبر با فیلتر ({allowed_label}) همخوانی ندارد؛ رد شد."
+                self._record_download_event(link_id, "skipped_ext", "", 0, expected_size, fname, domain, err)
+                self.add_log(f"[#{link_id}] Skipped (no ext matching filter): {fname}", "INFO")
+                return "skipped_ext", 0
 
         dest = self._allocate_destination(link_id, fname, ext)
         temp_path = dest.with_name(dest.name + ".part")
@@ -1743,7 +1827,7 @@ class LinkCollector:
         with httpx.Client(
             verify=True,
             follow_redirects=False,
-            timeout=httpx.Timeout(timeout, connect=min(timeout, 12.0), read=max(timeout, 30.0)),
+            timeout=httpx.Timeout(timeout, connect=min(timeout, 8.0), read=max(timeout, 30.0)),
             http2=False,
         ) as client:
             for attempt in range(3):
@@ -1820,6 +1904,39 @@ class LinkCollector:
                                 self._record_download_event(link_id, "skipped_html", ext, 0, expected_size, dest.name, domain, err)
                                 return "skipped_html", session_bytes
 
+                            # تشخیص پسوند واقعی از هدرهای پاسخ برای محافظت در برابر دانلود فرمت غیرمجاز
+                            cd_name = parse_content_disposition_filename(resp.headers.get("content-disposition"))
+                            cd_ext = split_name_extension(cd_name)[1].lower() if cd_name else ""
+                            url_final_ext = (extract_url_extension(current_url) or "").lower()
+                            mime_ext = (mime_to_extension(resp_mime) or "").lower()
+                            generic_mime = resp_mime in {"", "application/octet-stream", "binary/octet-stream", "application/download"}
+                            detected_ext = (
+                                (mime_ext if (mime_ext and not generic_mime) else "")
+                                or cd_ext
+                                or url_final_ext
+                                or ext
+                            )
+                            if enforce_ext and allowed_exts is not None:
+                                if detected_ext and detected_ext not in allowed_exts and not (generic_mime and not cd_ext):
+                                    temp_path.unlink(missing_ok=True)
+                                    err = f"نوع واقعی پاسخ سرور ({detected_ext.upper()}) با فیلتر ({allowed_label}) مطابقت ندارد؛ رد شد."
+                                    self._update_download_row(link_id, "skipped_ext", 0, expected_size, dest, temp_path, error=err, finished=True)
+                                    self._record_download_event(link_id, "skipped_ext", detected_ext, 0, expected_size, dest.name, domain, err)
+                                    self.add_log(f"[#{link_id}] Skipped (server ext {detected_ext}, mime={resp_mime}): {dest.name}", "INFO")
+                                    return "skipped_ext", session_bytes
+                                if resp_mime and not generic_mime and not mime_ext:
+                                    # MIME مشخص ولی غیرمرتبط (مثل text/css یا application/javascript اگر در جدول نبود)
+                                    if resp_mime.startswith(("text/", "image/", "audio/", "video/", "font/")):
+                                        temp_path.unlink(missing_ok=True)
+                                        err = f"نوع محتوای سرور ({resp_mime}) با فیلتر ({allowed_label}) مطابقت ندارد؛ رد شد."
+                                        self._update_download_row(link_id, "skipped_ext", 0, expected_size, dest, temp_path, error=err, finished=True)
+                                        self._record_download_event(link_id, "skipped_ext", ext, 0, expected_size, dest.name, domain, err)
+                                        return "skipped_ext", session_bytes
+
+                            # اگر لینک بدون پسوند بود و پسوند واقعی معتبر پیدا شد، ext را به‌روز کن
+                            if not ext and detected_ext:
+                                ext = detected_ext
+
                             # تشخیص Append (206 معتبر) در برابر Write از ابتدا (200)
                             mode = "wb"
                             written = 0
@@ -1869,7 +1986,7 @@ class LinkCollector:
                                         continue
                                     if not first_chunk_checked:
                                         first_chunk_checked = True
-                                        sm, _ = sniff_magic_bytes(chunk)
+                                        sm, sm_ext = sniff_magic_bytes(chunk)
                                         if direct_only and sm == "text/html" and ext not in {".html", ".htm"}:
                                             out_fh.close()
                                             temp_path.unlink(missing_ok=True)
@@ -1877,6 +1994,21 @@ class LinkCollector:
                                             self._update_download_row(link_id, "skipped_html", 0, total_expected, dest, temp_path, error=err, finished=True)
                                             self._record_download_event(link_id, "skipped_html", ext, 0, total_expected, dest.name, domain, err)
                                             return "skipped_html", session_bytes
+                                        if enforce_ext and allowed_exts is not None:
+                                            zip_family = {".docx", ".xlsx", ".pptx", ".epub", ".odt", ".ods", ".odp", ".apk", ".jar"}
+                                            eff_ext = (sm_ext or ext or detected_ext or "").lower()
+                                            if sm_ext == ".zip" and (ext in zip_family or bool(allowed_exts & zip_family)) and ext in allowed_exts:
+                                                eff_ext = ext
+                                            if not eff_ext or eff_ext not in allowed_exts:
+                                                out_fh.close()
+                                                temp_path.unlink(missing_ok=True)
+                                                shown = eff_ext.upper() if eff_ext else "نامشخص"
+                                                err = f"محتوای واقعی فایل ({shown}) با فیلتر ({allowed_label}) مطابقت ندارد؛ رد شد."
+                                                self._update_download_row(link_id, "skipped_ext", 0, total_expected, dest, temp_path, error=err, finished=True)
+                                                self._record_download_event(link_id, "skipped_ext", eff_ext, 0, total_expected, dest.name, domain, err)
+                                                return "skipped_ext", session_bytes
+                                            if not ext and sm_ext:
+                                                ext = sm_ext
 
                                     written += len(chunk)
                                     session_bytes += len(chunk)
@@ -1945,10 +2077,34 @@ class LinkCollector:
                         self._record_download_event(link_id, "tls_error", ext, resume_from, expected_size, dest.name, domain, err)
                         self.add_log(f"[#{link_id}] TLS rejected: {redact_url(url)}", "ERROR")
                         return "error", session_bytes
-                    if attempt < 2 and not self.stop_event.is_set():
-                        time.sleep(1.0 * (attempt + 1))
-                        continue
-                    err = redact_text_secrets(f"خطای دانلود: {exc}")
+                    if isinstance(exc, httpx.ConnectTimeout):
+                        # در صورت عدم پاسخ TCP (مثلاً محدودیت IP سرور در Colab)، فقط یک بار تلاش مجدد انجام شود
+                        if attempt < 1 and not self.stop_event.is_set():
+                            if self.stop_event.wait(1.0):
+                                self._update_download_row(link_id, "paused", resume_from, expected_size, dest, temp_path)
+                                return "paused", session_bytes
+                            continue
+                        err = (
+                            "اتصال به سرور برقرار نشد (Timeout) — ممکن است سرور کند باشد "
+                            "یا دسترسی از IP Google Colab را مسدود کرده باشد."
+                        )
+                    elif isinstance(exc, httpx.ReadTimeout):
+                        if attempt < 2 and not self.stop_event.is_set():
+                            if self.stop_event.wait(1.0 * (attempt + 1)):
+                                self._update_download_row(link_id, "paused", resume_from, expected_size, dest, temp_path)
+                                return "paused", session_bytes
+                            continue
+                        err = "مهلت دریافت پاسخ از سرور به پایان رسید (Read Timeout)."
+                    else:
+                        if attempt < 2 and not self.stop_event.is_set():
+                            if self.stop_event.wait(1.0 * (attempt + 1)):
+                                self._update_download_row(link_id, "paused", resume_from, expected_size, dest, temp_path)
+                                return "paused", session_bytes
+                            continue
+                        if isinstance(exc, httpx.ConnectError):
+                            err = redact_text_secrets(f"خطا در برقراری اتصال به سرور: {exc}")
+                        else:
+                            err = redact_text_secrets(f"خطای دانلود: {exc}")
                     cur_part = temp_path.stat().st_size if temp_path.exists() else resume_from
                     self._update_download_row(link_id, "error", cur_part, expected_size, dest, temp_path, error=err, finished=True)
                     self._record_download_event(link_id, "error", ext, cur_part, expected_size, dest.name, domain, err)
@@ -1968,6 +2124,7 @@ class LinkCollector:
         unlimited: bool,
         direct_only: bool,
         is_resume: bool = False,
+        allowed_exts: set[str] | None = None,
     ) -> None:
         total = len(rows)
         min_bytes = int(max(0.0, min_mb) * 1024 * 1024)
@@ -1980,6 +2137,8 @@ class LinkCollector:
             "max_mb": max_mb,
             "unlimited": unlimited,
             "direct_only": direct_only,
+            "enforce_extension_filter": bool(allowed_exts and "*" not in allowed_exts),
+            "selected_extensions": sorted(allowed_exts) if allowed_exts else [],
         }
 
         with self.lock:
@@ -2028,6 +2187,7 @@ class LinkCollector:
                         max_bytes,
                         unlimited,
                         direct_only,
+                        allowed_exts,
                     )
                     future_map[fut] = item
                     return True
@@ -2057,7 +2217,7 @@ class LinkCollector:
                             self.run_stats["downloaded"] += 1
                         elif outcome == "already":
                             self.run_stats["already"] += 1
-                        elif outcome in {"skipped_size", "skipped_html"}:
+                        elif outcome in {"skipped_size", "skipped_html", "skipped_ext"}:
                             self.run_stats["skipped"] += 1
                         elif outcome == "error":
                             self.run_stats["errors"] += 1
@@ -2135,8 +2295,11 @@ class LinkCollector:
         unlimited: bool = False,
         direct_only: bool = True,
         only_incomplete: bool = False,
+        selected_extensions: list[str] | None = None,
+        custom_extensions: str = "",
+        enforce_extension_filter: bool = False,
     ) -> str:
-        """شروع دانلود لینک‌های انتخاب‌شده."""
+        """شروع دانلود لینک‌های انتخاب‌شده (با امکان اعمال سخت‌گیرانه فیلتر پسوند)."""
         if self.is_busy():
             raise RuntimeError("یک عملیات دیگر هم‌اکنون در حال اجرا است.")
         conn = self._ensure_db()
@@ -2148,6 +2311,14 @@ class LinkCollector:
         max_val = parse_float_input(max_mb, 50.0)
         if not unlimited and max_val <= 0:
             raise ValueError("حداکثر حجم باید بیشتر از صفر باشد.")
+
+        allowed_exts: set[str] | None = None
+        if enforce_extension_filter:
+            allowed_exts = normalize_extension_list(selected_extensions, custom_extensions)
+            if not allowed_exts:
+                raise ValueError("هیچ پسوندی در فیلتر انتخاب نشده است؛ حداقل یک پسوند (یا همه *) انتخاب کنید.")
+            if "*" in allowed_exts:
+                allowed_exts = None
 
         with self.db_lock:
             query = """
@@ -2161,6 +2332,32 @@ class LinkCollector:
 
         if not raw_rows:
             raise ValueError("هیچ لینکی انتخاب نشده است؛ ابتدا از جدول یا با دکمه «اعمال فیلتر روی انتخاب‌ها» لینک‌ها را انتخاب کنید.")
+
+        excluded_by_ext = 0
+        if allowed_exts is not None:
+            kept: list[dict[str, Any]] = []
+            for r in raw_rows:
+                row_ext = (r.get("extension") or extract_url_extension(str(r.get("final_url") or r.get("original_url") or "")) or "").strip().lower()
+                row_status = str(r.get("analysis_status") or "pending")
+                if row_ext:
+                    if row_ext in allowed_exts:
+                        kept.append(r)
+                    else:
+                        excluded_by_ext += 1
+                else:
+                    # لینک‌های تحلیل‌نشده و بدون پسوند (مثل لینک‌های کوتاه) فقط هنگام دریافت هدر واقعی بررسی می‌شوند؛
+                    # لینک‌های تحلیل‌شده بدون پسوند معتبر کنار گذاشته می‌شوند.
+                    if row_status == "pending":
+                        kept.append(r)
+                    else:
+                        excluded_by_ext += 1
+            raw_rows = kept
+            if not raw_rows:
+                allowed_label = "، ".join(e.upper() for e in sorted(allowed_exts))
+                raise ValueError(
+                    f"هیچ‌کدام از لینک‌های انتخاب‌شده با پسوندهای مجاز ({allowed_label}) همخوانی ندارند "
+                    f"({fa_number(excluded_by_ext)} مورد غیرمجاز کنار گذاشته شد)."
+                )
 
         if only_incomplete:
             filtered = []
@@ -2178,12 +2375,17 @@ class LinkCollector:
         self.stop_event.clear()
         self.worker_thread = threading.Thread(
             target=self._run_download_worker,
-            args=(raw_rows, conc, tout, mred, min_val, max_val, bool(unlimited), bool(direct_only), only_incomplete),
+            args=(raw_rows, conc, tout, mred, min_val, max_val, bool(unlimited), bool(direct_only), only_incomplete, allowed_exts),
             daemon=True,
             name="dgs-link-downloader",
         )
         self.worker_thread.start()
-        return f"دانلود {fa_number(len(raw_rows))} لینک انتخاب‌شده در پوشه «{self.folder_name}/files» شروع شد."
+        extra_note = (
+            f" ({fa_number(excluded_by_ext)} لینک با پسوند خارج از فیلتر کنار گذاشته شد)"
+            if excluded_by_ext > 0
+            else ""
+        )
+        return f"دانلود {fa_number(len(raw_rows))} لینک انتخاب‌شده در پوشه «{self.folder_name}/files» شروع شد{extra_note}."
 
     def resume_saved_job(self) -> str:
         """ادامه آخرین کار نیمه‌تمام ذخیره‌شده در Google Drive / محل ذخیره."""
@@ -2226,6 +2428,8 @@ class LinkCollector:
             unlimited=bool(dp.get("unlimited", fc.get("unlimited", False))),
             direct_only=bool(dp.get("direct_only", fc.get("direct_only", True))),
             only_incomplete=True,
+            selected_extensions=dp.get("selected_extensions") or None,
+            enforce_extension_filter=bool(dp.get("enforce_extension_filter", False)),
         )
 
     def request_stop(self) -> str:
@@ -2253,6 +2457,7 @@ class LinkCollector:
                 "selected": 0,
                 "selected_size": 0,
                 "selected_unknown": 0,
+                "selected_ext_counts": {},
                 "known_size": 0,
                 "pdf_count": 0,
                 "pdf_size": 0,
@@ -2282,6 +2487,7 @@ class LinkCollector:
         selected = 0
         selected_size = 0
         selected_unknown = 0
+        selected_ext_counts: dict[str, int] = {}
         known_size = 0
         total_dups_in_db = 0
 
@@ -2307,6 +2513,8 @@ class LinkCollector:
 
             if int(r["selected"] or 0) == 1:
                 selected += 1
+                sel_ext_key = (r["extension"] or "").strip().lower() or "بدون پسوند"
+                selected_ext_counts[sel_ext_key] = selected_ext_counts.get(sel_ext_key, 0) + 1
                 if size_i is not None:
                     selected_size += size_i
                 else:
@@ -2394,6 +2602,9 @@ class LinkCollector:
             "selected": selected,
             "selected_size": selected_size,
             "selected_unknown": selected_unknown,
+            "selected_ext_counts": dict(
+                sorted(selected_ext_counts.items(), key=lambda kv: (0 if kv[0] == ".pdf" else 1, -kv[1], kv[0]))
+            ),
             "known_size": known_size,
             "pdf_count": pdf_count,
             "pdf_size": pdf_size,
@@ -2425,37 +2636,13 @@ class LinkCollector:
 
         page = max(1, int(page))
         page_size = max(10, min(500, int(page_size)))
-        clauses: list[str] = []
-        params: list[Any] = []
-
-        if status_filter and status_filter != "all":
-            if status_filter == "issues":
-                clauses.append(
-                    "l.analysis_status IN ('auth_required','expired','rate_limited','blocked_ssrf','tls_error','timeout','error')"
-                )
-            else:
-                clauses.append("l.analysis_status = ?")
-                params.append(status_filter)
-
-        if extension_filter and extension_filter != "all":
-            if extension_filter == "none":
-                clauses.append("(l.extension IS NULL OR l.extension = '')")
-            else:
-                ext_norm = extension_filter if extension_filter.startswith(".") else f".{extension_filter}"
-                clauses.append("LOWER(l.extension) = ?")
-                params.append(ext_norm.lower())
-
-        if only_selected:
-            clauses.append("l.selected = 1")
-
-        if search and search.strip():
-            needle = f"%{search.strip().lower()}%"
-            clauses.append(
-                "(LOWER(COALESCE(l.domain,'')) LIKE ? OR LOWER(COALESCE(l.filename,'')) LIKE ? "
-                "OR LOWER(COALESCE(l.normalized_url,'')) LIKE ? OR LOWER(COALESCE(l.mime_type,'')) LIKE ? "
-                "OR LOWER(COALESCE(l.error,'')) LIKE ?)"
-            )
-            params.extend([needle, needle, needle, needle, needle])
+        clauses, params, _ = self._build_link_filter_clauses(
+            search=search,
+            status_filter=status_filter,
+            extension_filter=extension_filter,
+            only_selected=only_selected,
+            table_alias="l.",
+        )
 
         where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         offset = (page - 1) * page_size
@@ -2646,6 +2833,7 @@ class LinkCollector:
                     "selected_size_fa": human_size(agg["selected_size"]),
                     "selected_unknown": agg["selected_unknown"],
                     "selected_unknown_fa": fa_number(agg["selected_unknown"]),
+                    "selected_ext_counts": agg["selected_ext_counts"],
                     "known_size_fa": human_size(agg["known_size"]),
                     "pdf_count": agg["pdf_count"],
                     "pdf_count_fa": fa_number(agg["pdf_count"]),

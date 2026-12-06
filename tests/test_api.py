@@ -141,3 +141,38 @@ def test_telegram_validation_persian_digits(tmp_path: Path):
     r_st = client.get("/api/telegram/state")
     assert r_st.status_code == 200
     assert r_st.json()["authorized"] is False
+
+
+def test_api_filtered_selection_and_strict_extension_download(tmp_path: Path):
+    client = _make_client(tmp_path)
+    sample = "\n".join(
+        [
+            "https://example.com/a.pdf",
+            "https://example.com/b.jpg",
+            "https://example.com/c.css",
+            "https://example.com/d.js",
+        ]
+    )
+    r_ex = client.post("/api/links/extract", json={"text": sample, "folder_name": "SelFilterApi"})
+    assert r_ex.status_code == 200
+
+    # انتخاب همه با فیلتر جدول .pdf -> فقط ۱ لینک (.pdf)
+    r_sel = client.patch(
+        "/api/links/selection",
+        json={"mode": "all", "extension_filter": ".pdf"},
+    )
+    assert r_sel.status_code == 200
+    body = r_sel.json()
+    assert body["filtered"] is True
+    assert body["selected_count"] == 1
+    assert body["summary"]["selected_ext_counts"] == {".pdf": 1}
+
+    # انتخاب فقط .jpg و تلاش برای دانلود با enforce_extension_filter=["pdf"] -> 422
+    client.patch("/api/links/selection", json={"mode": "all", "extension_filter": ".jpg"})
+    r_dl = client.post(
+        "/api/links/download",
+        json={"selected_extensions": ["pdf"], "enforce_extension_filter": True},
+    )
+    assert r_dl.status_code == 422
+    assert "همخوانی ندارند" in r_dl.json()["detail"]
+

@@ -113,6 +113,9 @@ class LinksSelectionRequest(BaseModel):
     ids: list[int] | None = None
     selected: bool = True
     mode: str = "ids"  # ids | all | none | direct
+    search: str = ""
+    status_filter: str = "all"
+    extension_filter: str = "all"
 
 
 class LinksDownloadRequest(BaseModel):
@@ -124,6 +127,9 @@ class LinksDownloadRequest(BaseModel):
     unlimited: bool = False
     direct_only: bool = True
     only_incomplete: bool = False
+    selected_extensions: list[str] | None = None
+    custom_extensions: str = ""
+    enforce_extension_filter: bool = False
 
 
 # -----------------------------------------------------------------------------
@@ -436,7 +442,14 @@ def create_app(
     @api.patch("/api/links/selection")
     def lk_selection(req: LinksSelectionRequest) -> dict[str, Any]:
         try:
-            res = links.update_selection(ids=req.ids, selected=req.selected, mode=req.mode)
+            res = links.update_selection(
+                ids=req.ids,
+                selected=req.selected,
+                mode=req.mode,
+                search=req.search,
+                status_filter=req.status_filter,
+                extension_filter=req.extension_filter,
+            )
             return {
                 **res,
                 "selection_revision": links.selection_revision,
@@ -457,6 +470,9 @@ def create_app(
                 unlimited=req.unlimited,
                 direct_only=req.direct_only,
                 only_incomplete=req.only_incomplete,
+                selected_extensions=req.selected_extensions,
+                custom_extensions=req.custom_extensions,
+                enforce_extension_filter=req.enforce_extension_filter,
             )
             return {"message": msg, "state": links.snapshot()}
         except ValueError as exc:

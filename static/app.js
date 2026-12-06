@@ -57,6 +57,11 @@
     tgLastLogLen: -1,
     lkPendingToggles: new Map(), // linkId -> boolean (محافظت از انتخاب‌ها هنگام Polling)
     lkCurrentRows: [],
+    lkTotalUnique: 0,
+    lkDownloading: false,
+    lkLastSummary: null,
+    lkFilterDirty: false,
+    lkMismatchDismissedKey: '',
     tgSendingCode: false,
     pollInFlight: false,
     searchDebounce: null,
@@ -252,6 +257,11 @@
           selectedSet.delete(v);
         }
         syncChipClasses(container, selectedSet);
+        if (containerId === 'lk-ext-chips') {
+          setLkFilterDirty(true);
+          state.lkMismatchDismissedKey = '';
+          refreshLkMismatchBanner(false);
+        }
       });
     });
   }
@@ -265,17 +275,182 @@
     });
   }
 
+  function setLkFilterDirty(dirty) {
+    state.lkFilterDirty = Boolean(dirty && state.lkTotalUnique > 0);
+    const hint = $('lk-filter-dirty-hint');
+    if (hint) hint.classList.toggle('hidden', !state.lkFilterDirty);
+  }
+
+  function getActiveLkAllowedExts() {
+    const out = new Set();
+    state.lkSelectedExts.forEach((raw) => {
+      const t = String(raw || '').trim().toLowerCase();
+      if (t === '*') out.add('*');
+      else if (t) out.add(t.startsWith('.') ? t : `.${t}`);
+    });
+    const customEl = $('lk-custom-ext');
+    const customRaw = customEl ? customEl.value : '';
+    String(customRaw || '')
+      .split(/[,;\s،؛]+/)
+      .forEach((part) => {
+        const t = part.trim().toLowerCase();
+        if (!t) return;
+        if (t === '*') {
+          out.add('*');
+          return;
+        }
+        const cleaned = t.replace(/[^a-z0-9_+.-]/g, '').replace(/^\.+/, '');
+        if (cleaned) out.add(`.${cleaned}`);
+      });
+    return out;
+  }
+
+  function formatAllowedExtsLabel(extSet) {
+    if (!extSet || extSet.size === 0) return 'بدون پسوند';
+    if (extSet.has('*')) return 'همه (*)';
+    const arr = Array.from(extSet).sort().map((e) => e.toUpperCase());
+    if (arr.length <= 4) return arr.join('، ');
+    return `${arr.slice(0, 4).join('، ')} و ${faDigits(arr.length - 4)} مورد دیگر`;
+  }
+
+  function computeLkSelectionMismatch(summary) {
+    const extCounts = (summary && summary.selected_ext_counts) || {};
+    const totalSel = (summary && summary.selected) || 0;
+    const allowed = getActiveLkAllowedExts();
+    const allowedLabel = formatAllowedExtsLabel(allowed);
+
+    if (totalSel === 0 || allowed.has('*')) {
+      return { hasMismatch: false, mismatchCount: 0, matchedCount: totalSel, mismatchText: '', allowedLabel, allowed };
+    }
+
+    let mismatchCount = 0;
+    let matchedCount = 0;
+    const badParts = [];
+    Object.entries(extCounts).forEach(([extKey, cnt]) => {
+      const n = Number(cnt || 0);
+      if (n <= 0) return;
+      const norm = extKey === 'بدون پسوند' ? '' : String(extKey).toLowerCase();
+      if (norm && allowed.has(norm)) {
+        matchedCount += n;
+      } else {
+        mismatchCount += n;
+        const lbl = norm ? norm.toUpperCase() : 'بدون پسوند';
+        badParts.push(`${lbl}: ${faDigits(n)}`);
+      }
+    });
+
+    const mismatchText =
+      badParts.length <= 5
+        ? badParts.join(' · ')
+        : `${badParts.slice(0, 5).join(' · ')} و ${faDigits(badParts.length - 5)} نوع دیگر`;
+
+    return {
+      hasMismatch: mismatchCount > 0,
+      mismatchCount,
+      matchedCount,
+      mismatchText,
+      allowedLabel,
+      allowed,
+    };
+  }
+
+  function refreshLkMismatchBanner(forceOpen = false) {
+    const box = $('lk-dl-mismatch-box');
+    if (!box) return;
+    if (state.lkDownloading) {
+      box.classList.add('hidden');
+      return;
+    }
+    const info = computeLkSelectionMismatch(state.lkLastSummary);
+    if (!info.hasMismatch) {
+      box.classList.add('hidden');
+      return;
+    }
+
+    const sig = `${info.allowedLabel}|${info.mismatchCount}|${info.matchedCount}|${info.mismatchText}`;
+    if (!forceOpen && state.lkMismatchDismissedKey === sig) {
+      box.classList.add('hidden');
+      return;
+    }
+
+    $('lk-dl-mismatch-title').textContent =
+      `هشدار: ${faDigits(info.mismatchCount)} لینک از انتخاب‌های فعلی خارج از فیلتر (${info.allowedLabel}) هستند!`;
+    $('lk-dl-mismatch-detail').textContent =
+      `موارد خارج از فیلتر: ${info.mismatchText}` +
+      (info.matchedCount > 0
+        ? ` — مطابق فیلتر: ${faDigits(info.matchedCount)} مورد.`
+        : ' — هیچ‌یک از انتخاب‌های فعلی مطابق فیلتر پسوند نیست.');
+
+    const onlyBtn = $('lk-btn-dl-only-filtered');
+    if (info.allowed.size === 0) {
+      onlyBtn.classList.add('hidden');
+    } else {
+      onlyBtn.classList.remove('hidden');
+      onlyBtn.textContent = `فیلتر و دانلود فقط ${info.allowedLabel}`;
+    }
+
+    box.dataset.sig = sig;
+    box.classList.remove('hidden');
+  }
+
+  async function applyLkFilterNow(presetLabel = '') {
+    try {
+      const res = await apiFetch('/api/links/filter', {
+        method: 'POST',
+        body: {
+          selected_extensions: Array.from(state.lkSelectedExts),
+          custom_extensions: $('lk-custom-ext').value.trim(),
+          min_mb: asciiDigits($('lk-min-mb').value),
+          max_mb: asciiDigits($('lk-max-mb').value),
+          unlimited: $('lk-unlimited').checked,
+          include_unknown_size: $('lk-include-unknown').checked,
+          direct_only: $('lk-direct-only').checked,
+        },
+      });
+      state.lkPendingToggles.clear();
+      state.lkMismatchDismissedKey = '';
+      setLkFilterDirty(false);
+      let msg = res.message;
+      if (presetLabel) {
+        msg =
+          res.selected_count > 0
+            ? `فیلتر «${presetLabel}» اعمال شد: ${faDigits(res.selected_count)} لینک انتخاب شدند.`
+            : `فیلتر «${presetLabel}» اعمال شد: ۰ لینک مطابق یافت شد (برای لینک‌های بدون پسوند یا کوتاه، ابتدا «تحلیل لینک‌ها» را بزنید).`;
+      }
+      setNotice('lk-notice', msg, res.selected_count > 0 ? 'success' : 'warning');
+      state.lkLastRev = -1;
+      renderLinksState(res.state);
+      await fetchLinksList();
+      return res;
+    } catch (err) {
+      setNotice('lk-notice', `خطا: ${err.message}`, 'danger');
+      return null;
+    }
+  }
+
   function initPresets() {
     document.querySelectorAll('.preset-row').forEach((row) => {
       const target = row.dataset.presetTarget;
       row.querySelectorAll('[data-preset]').forEach((btn) => {
         btn.addEventListener('click', () => {
-          const vals = PRESETS[btn.dataset.preset] || [];
+          const presetKey = btn.dataset.preset;
+          const vals = PRESETS[presetKey] || [];
           const setRef = target === 'tg' ? state.tgSelectedExts : state.lkSelectedExts;
           const box = $(target === 'tg' ? 'tg-ext-chips' : 'lk-ext-chips');
           setRef.clear();
           vals.forEach((v) => setRef.add(v));
           syncChipClasses(box, setRef);
+          if (target === 'lk') {
+            if (presetKey === 'clear') {
+              $('lk-custom-ext').value = '';
+            }
+            if (state.lkTotalUnique > 0 && !state.lkDownloading) {
+              applyLkFilterNow(btn.textContent.trim());
+            } else {
+              setLkFilterDirty(true);
+              refreshLkMismatchBanner(false);
+            }
+          }
         });
       });
     });
@@ -317,6 +492,7 @@
       case 'rate_limited':
       case 'skipped_size':
       case 'skipped_html':
+      case 'skipped_ext':
         return 'warning';
       case 'blocked_ssrf':
       case 'tls_error':
@@ -610,6 +786,9 @@
     }
 
     const sum = s.summary;
+    state.lkTotalUnique = Number(sum.total_unique || 0);
+    state.lkDownloading = Boolean(s.downloading);
+    if (state.lkTotalUnique === 0) setLkFilterDirty(false);
     $('lk-stat-uniq').textContent = sum.total_unique_fa;
     $('lk-stat-direct').textContent = sum.direct_fa;
     $('lk-stat-sel').textContent = sum.selected_fa;
@@ -682,6 +861,7 @@
         tr.addEventListener('click', () => {
           $('lk-status-filter').value = tr.dataset.filterStatus;
           state.lkPage = 1;
+          updateBulkSelectLabels();
           fetchLinksList();
           $('lk-links-body').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         });
@@ -710,6 +890,7 @@
             sel.value = val;
           }
           state.lkPage = 1;
+          updateBulkSelectLabels();
           fetchLinksList();
           $('lk-links-body').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         });
@@ -807,10 +988,44 @@
     }
   }
 
+  function updateBulkSelectLabels() {
+    const search = $('lk-search').value.trim();
+    const st = $('lk-status-filter').value;
+    const ext = $('lk-ext-filter').value;
+    const hasFilter = Boolean(search) || st !== 'all' || ext !== 'all';
+    const allBtn = $('lk-sel-all');
+    const dirBtn = $('lk-sel-direct');
+    if (!hasFilter) {
+      allBtn.textContent = 'انتخاب همه';
+      dirBtn.textContent = 'انتخاب مستقیم‌ها';
+      return;
+    }
+    if (ext !== 'all' && !search && st === 'all') {
+      const extLbl = ext === 'none' ? 'بدون پسوند' : ext.toUpperCase();
+      allBtn.textContent = `انتخاب همه (${extLbl})`;
+      dirBtn.textContent = `مستقیم‌های (${extLbl})`;
+    } else {
+      allBtn.textContent = 'انتخاب همه (فیلترشده)';
+      dirBtn.textContent = 'مستقیم‌های (فیلترشده)';
+    }
+  }
+
   function updateSelectionSummaryText(sum) {
+    state.lkLastSummary = sum;
     const unk = sum.selected_unknown > 0 ? ` (+${sum.selected_unknown_fa} حجم نامشخص)` : '';
+    const extEntries = Object.entries(sum.selected_ext_counts || {}).filter(([, c]) => Number(c) > 0);
+    let breakdown = '';
+    if (extEntries.length > 0) {
+      const top = extEntries.slice(0, 4).map(([k, c]) => `${k === 'بدون پسوند' ? 'بدون پسوند' : k.toUpperCase()}: ${faDigits(c)}`);
+      if (extEntries.length > 4) {
+        const restCount = extEntries.slice(4).reduce((acc, [, c]) => acc + Number(c), 0);
+        top.push(`+${faDigits(restCount)} دیگر`);
+      }
+      breakdown = ` (${top.join('، ')})`;
+    }
     $('lk-selection-summary').textContent =
-      `${sum.selected_fa} لینک انتخاب‌شده · حجم شناخته‌شده: ${sum.selected_size_fa}${unk}`;
+      `${sum.selected_fa} لینک انتخاب‌شده${breakdown} · حجم شناخته‌شده: ${sum.selected_size_fa}${unk}`;
+    refreshLkMismatchBanner(false);
   }
 
   // ---------- جدول تعاملی لینک‌ها (با حفظ انتخاب‌ها) ----------
@@ -1283,34 +1498,28 @@
 
     $('lk-unlimited').addEventListener('change', () => {
       $('lk-max-mb').disabled = $('lk-unlimited').checked;
+      setLkFilterDirty(true);
     });
 
-    $('lk-btn-apply-filter').addEventListener('click', async () => {
-      try {
-        const res = await apiFetch('/api/links/filter', {
-          method: 'POST',
-          body: {
-            selected_extensions: Array.from(state.lkSelectedExts),
-            custom_extensions: $('lk-custom-ext').value.trim(),
-            min_mb: asciiDigits($('lk-min-mb').value),
-            max_mb: asciiDigits($('lk-max-mb').value),
-            unlimited: $('lk-unlimited').checked,
-            include_unknown_size: $('lk-include-unknown').checked,
-            direct_only: $('lk-direct-only').checked,
-          },
-        });
-        state.lkPendingToggles.clear();
-        setNotice('lk-notice', res.message, 'success');
-        state.lkLastRev = -1;
-        renderLinksState(res.state);
-        await fetchLinksList();
-      } catch (err) {
-        setNotice('lk-notice', `خطا: ${err.message}`, 'danger');
-      }
+    ['lk-custom-ext', 'lk-min-mb', 'lk-max-mb'].forEach((id) => {
+      $(id).addEventListener('input', () => {
+        setLkFilterDirty(true);
+        if (id === 'lk-custom-ext') {
+          state.lkMismatchDismissedKey = '';
+          refreshLkMismatchBanner(false);
+        }
+      });
     });
+
+    ['lk-include-unknown', 'lk-direct-only'].forEach((id) => {
+      $(id).addEventListener('change', () => setLkFilterDirty(true));
+    });
+
+    $('lk-btn-apply-filter').addEventListener('click', () => applyLkFilterNow(''));
 
     // کنترل‌های فیلتر جدول
     $('lk-search').addEventListener('input', () => {
+      updateBulkSelectLabels();
       clearTimeout(state.searchDebounce);
       state.searchDebounce = setTimeout(() => {
         state.lkPage = 1;
@@ -1320,11 +1529,13 @@
 
     $('lk-status-filter').addEventListener('change', () => {
       state.lkPage = 1;
+      updateBulkSelectLabels();
       fetchLinksList();
     });
 
     $('lk-ext-filter').addEventListener('change', () => {
       state.lkPage = 1;
+      updateBulkSelectLabels();
       fetchLinksList();
     });
 
@@ -1333,18 +1544,31 @@
       fetchLinksList();
     });
 
-    // انتخاب گروهی
+    // انتخاب گروهی (با احترام به فیلتر فعال جدول برای all و direct؛ لغو همه همیشه کل انتخاب‌ها را پاک می‌کند)
     async function bulkSelect(mode) {
+      const payload = { mode };
+      if (mode === 'all' || mode === 'direct') {
+        payload.search = $('lk-search').value.trim();
+        payload.status_filter = $('lk-status-filter').value;
+        payload.extension_filter = $('lk-ext-filter').value;
+      }
       try {
         const res = await apiFetch('/api/links/selection', {
           method: 'PATCH',
-          body: { mode },
+          body: payload,
         });
         state.lkPendingToggles.clear();
+        state.lkMismatchDismissedKey = '';
         if (res.summary) {
           updateSelectionSummaryText(res.summary);
           $('lk-stat-sel').textContent = res.summary.selected_fa;
           $('lk-btn-download').disabled = res.summary.selected === 0;
+        }
+        if (mode === 'none') {
+          setNotice('lk-notice', 'انتخاب همه لینک‌ها لغو شد.', 'info');
+        } else {
+          const scopeTxt = res.filtered ? ' (مطابق فیلتر فعال جدول)' : ' (از کل فهرست)';
+          setNotice('lk-notice', `${faDigits(res.selected_count)} لینک انتخاب شدند${scopeTxt}.`, res.selected_count > 0 ? 'info' : 'warning');
         }
         await fetchLinksList();
       } catch (err) {
@@ -1395,9 +1619,11 @@
       fetchLinksList();
     });
 
-    // شروع دانلود انتخاب‌شده‌ها
-    $('lk-btn-download').addEventListener('click', async () => {
+    async function startLkDownload(enforceExtFilter) {
       $('lk-btn-download').disabled = true;
+      $('lk-dl-mismatch-box').classList.add('hidden');
+      const allowedSet = getActiveLkAllowedExts();
+      const shouldEnforce = Boolean(enforceExtFilter && allowedSet.size > 0 && !allowedSet.has('*'));
       try {
         const res = await apiFetch('/api/links/download', {
           method: 'POST',
@@ -1410,6 +1636,9 @@
             unlimited: $('lk-unlimited').checked,
             direct_only: $('lk-direct-only').checked,
             only_incomplete: false,
+            selected_extensions: Array.from(state.lkSelectedExts),
+            custom_extensions: $('lk-custom-ext').value.trim(),
+            enforce_extension_filter: shouldEnforce,
           },
         });
         setNotice('lk-notice', res.message, 'success');
@@ -1418,6 +1647,48 @@
         setNotice('lk-notice', `خطا: ${err.message}`, 'danger');
         pollNow();
       }
+    }
+
+    // شروع دانلود انتخاب‌شده‌ها (با محافظ درون‌خطی در برابر مغایرت پسوند)
+    $('lk-btn-download').addEventListener('click', async () => {
+      const mismatch = computeLkSelectionMismatch(state.lkLastSummary);
+      if (mismatch.hasMismatch) {
+        state.lkMismatchDismissedKey = '';
+        refreshLkMismatchBanner(true);
+        $('lk-dl-mismatch-box').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        setNotice(
+          'lk-notice',
+          `دانلود متوقف ماند: ${faDigits(mismatch.mismatchCount)} لینک انتخاب‌شده خارج از فیلتر (${mismatch.allowedLabel}) هستند. یکی از گزینه‌های نوار هشدار را انتخاب کنید.`,
+          'warning'
+        );
+        return;
+      }
+      await startLkDownload(true);
+    });
+
+    $('lk-btn-dl-only-filtered').addEventListener('click', async () => {
+      const res = await applyLkFilterNow('');
+      if (!res) return;
+      if (res.selected_count > 0) {
+        await startLkDownload(true);
+      } else {
+        const lbl = formatAllowedExtsLabel(getActiveLkAllowedExts());
+        setNotice(
+          'lk-notice',
+          `هیچ لینکی با پسوند ${lbl} پیدا نشد؛ دانلودی انجام نشد (برای لینک‌های بدون پسوند یا کوتاه، ابتدا «تحلیل لینک‌ها» را بزنید).`,
+          'warning'
+        );
+      }
+    });
+
+    $('lk-btn-dl-anyway').addEventListener('click', async () => {
+      await startLkDownload(false);
+    });
+
+    $('lk-btn-dl-cancel-mismatch').addEventListener('click', () => {
+      const box = $('lk-dl-mismatch-box');
+      state.lkMismatchDismissedKey = box.dataset.sig || '';
+      box.classList.add('hidden');
     });
 
     // ادامه کار قبلی

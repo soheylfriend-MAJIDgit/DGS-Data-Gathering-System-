@@ -143,6 +143,15 @@ def _make_handler(stats: dict):
                 self.send_response(404)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
+            elif path == "/html5shiv.js" or path == "/noext-js":
+                self._send_bytes(b"console.log('hi');", "application/javascript", {}, head_only=head_only)
+            elif path == "/style.css":
+                self._send_bytes(b"body{color:red}", "text/css", {}, head_only=head_only)
+            elif path == "/photo.jpg":
+                self._send_bytes(b"\xff\xd8\xff\xe0" + b"J" * 64, "image/jpeg", {}, head_only=head_only)
+            elif path == "/noext-raw-img":
+                # بدون پسوند و با MIME عمومی، اما magic byte تصویر PNG
+                self._send_bytes(b"\x89PNG\r\n\x1a\n" + b"P" * 64, "application/octet-stream", {}, head_only=head_only)
             else:
                 self.send_response(404)
                 self.send_header("Content-Length", "0")
@@ -431,3 +440,68 @@ def test_sqlite_safe_migration_from_older_schema(tmp_path: Path):
     items = collector.query_links()["items"]
     assert items[0]["domain"] == "example.com"
     assert items[0]["duplicate_count"] == 1
+
+
+def test_filtered_bulk_selection_and_strict_pdf_download_guard(tmp_path: Path, test_server):
+    """بازتولید گزارش کاربر: انتخاب فیلترشده نباید JS/CSS/JPG را انتخاب یا دانلود کند."""
+    base_url, port, stats = test_server
+    cfg = _make_config(tmp_path)
+    collector = LinkCollector(cfg, ssrf_validator=_allow_only_test_port(port))
+
+    sample = "\n".join(
+        [
+            f"{base_url}/html5shiv.js",
+            f"{base_url}/style.css",
+            f"{base_url}/photo.jpg",
+            f"{base_url}/noext-js",
+            f"{base_url}/noext-raw-img",
+            f"{base_url}/target.pdf",
+        ]
+    )
+    collector.extract_text(sample, folder_name="PdfOnlyTest")
+
+    # ۱) وقتی جدول روی .pdf فیلتر شده، mode="all" فقط باید .pdf را انتخاب کند!
+    sel = collector.update_selection(mode="all", extension_filter=".pdf")
+    assert sel["filtered"] is True
+    assert sel["selected_count"] == 1
+    assert collector.snapshot()["summary"]["selected_ext_counts"] == {".pdf": 1}
+
+    # ۲) حتی اگر همه ۶ لینک (تحلیل‌نشده) انتخاب شده باشند، enforce_extension_filter=True با ["pdf"]
+    #    نباید js/css/jpg را GET کند و لینک‌های بدون پسوند غیر-PDF باید با skipped_ext رد شوند!
+    collector.update_selection(mode="all")
+    assert collector.snapshot()["summary"]["selected"] == 6
+    ext_counts = collector.snapshot()["summary"]["selected_ext_counts"]
+    assert ext_counts[".pdf"] == 1
+    assert ext_counts[".js"] == 1
+    assert ext_counts[".css"] == 1
+    assert ext_counts[".jpg"] == 1
+    assert ext_counts["بدون پسوند"] == 2
+
+    msg = collector.start_download(
+        concurrency=2,
+        selected_extensions=["pdf"],
+        enforce_extension_filter=True,
+    )
+    assert "کنار گذاشته شد" in msg
+    _wait_idle(collector)
+
+    # اصلاً نباید به فایل‌های دارای پسوند غیرمجاز درخواست GET زده باشد
+    assert stats["gets"].get("/html5shiv.js", 0) == 0
+    assert stats["gets"].get("/style.css", 0) == 0
+    assert stats["gets"].get("/photo.jpg", 0) == 0
+
+    files_dir = cfg.storage_root / "PdfOnlyTest" / "files"
+    saved_names = sorted(p.name for p in files_dir.iterdir() if p.is_file())
+    assert saved_names == ["target.pdf"]
+
+    snap = collector.snapshot()
+    assert snap["run_stats"]["downloaded"] == 1
+    assert snap["run_stats"]["skipped"] == 2  # noext-js (MIME) + noext-raw-img (magic bytes PNG)
+    skipped_events = [d for d in snap["downloads"] if d["status_code"] == "skipped_ext"]
+    assert len(skipped_events) == 2
+
+    # ۳) اگر فقط لینک‌های غیرمجاز انتخاب شده باشند -> خطای ValueError واضح بدون شروع دانلود
+    collector.update_selection(mode="all", extension_filter=".js")
+    with pytest.raises(ValueError, match="همخوانی ندارند"):
+        collector.start_download(selected_extensions=["pdf"], enforce_extension_filter=True)
+
