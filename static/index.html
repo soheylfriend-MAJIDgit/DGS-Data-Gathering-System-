@@ -1,0 +1,1041 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DGS — سیستم جمع‌آوری داده</title>
+  <script>
+    (function () {
+      var theme = 'dark';
+      try {
+        var saved = localStorage.getItem('dgs-theme') || localStorage.getItem('telegram-archiver-theme');
+        if (saved === 'light' || saved === 'dark') theme = saved;
+      } catch (e) {}
+      document.documentElement.setAttribute('data-theme', theme);
+      document.documentElement.setAttribute('dir', 'rtl');
+      document.documentElement.setAttribute('lang', 'fa');
+    })();
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- هدر اصلی -->
+    <header class="app-header">
+      <div class="brand">
+        <div class="logo" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <ellipse cx="12" cy="5" rx="8" ry="3"></ellipse>
+            <path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5"></path>
+            <path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"></path>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>سیستم جمع‌آوری داده <span class="brand-tag">DGS</span></h1>
+          <p>آرشیو تلگرام و استخراج هوشمند لینک با ذخیره پایدار در Google Drive</p>
+        </div>
+      </div>
+
+      <div class="header-tools">
+        <span id="storage-badge" class="storage-pill" title="محل ذخیره‌سازی فعلی">در حال بررسی…</span>
+        <div class="clock-box" aria-live="off">
+          <strong id="fa-clock">۰۰:۰۰:۰۰</strong>
+          <span id="fa-date">تقویم شمسی · در حال دریافت… · تهران</span>
+        </div>
+        <button id="theme-toggle" class="btn theme-toggle" type="button" aria-label="تغییر تم">☀ روشن</button>
+      </div>
+    </header>
+
+    <!-- انتخابگر ماژول اصلی -->
+    <nav class="module-switcher" aria-label="بخش‌های اصلی سامانه">
+      <button type="button" class="module-btn active" data-module="overview">
+        <span class="module-icon" aria-hidden="true">◈</span>
+        <span>نمای کلی</span>
+      </button>
+      <button type="button" class="module-btn" data-module="telegram">
+        <span class="module-icon" aria-hidden="true">✈</span>
+        <span>آرشیو تلگرام</span>
+        <span id="nav-dot-tg" class="live-dot hidden" aria-label="در حال اجرا"></span>
+      </button>
+      <button type="button" class="module-btn" data-module="links">
+        <span class="module-icon" aria-hidden="true">⛓</span>
+        <span>استخراج و دانلود لینک</span>
+        <span id="nav-dot-lk" class="live-dot hidden" aria-label="در حال اجرا"></span>
+      </button>
+    </nav>
+
+    <!-- =====================================================================
+         بخش ۱: نمای کلی (Overview)
+         ===================================================================== -->
+    <main id="view-overview" class="module-view active">
+      <section class="overview-grid">
+        <article class="section-card accent-card source-card">
+          <div class="source-card-top">
+            <span class="section-number">۱</span>
+            <div class="source-meta">
+              <h2>آرشیو کانال تلگرام</h2>
+              <p>تحلیل فراداده کانال، گزارش جدولی پسوندها (PDF در صدر)، فیلتر حجم و آرشیو پیام‌ها و فایل‌ها با خروجی JSONL.</p>
+            </div>
+            <span id="ov-tg-badge" class="status-pill neutral">آماده</span>
+          </div>
+          <div class="mini-kpi-row">
+            <div class="mini-kpi">
+              <span class="mini-kpi-label">وضعیت اتصال</span>
+              <strong id="ov-tg-auth">متصل نیست</strong>
+            </div>
+            <div class="mini-kpi">
+              <span class="mini-kpi-label">پیام بررسی‌شده</span>
+              <strong id="ov-tg-msgs">۰</strong>
+            </div>
+            <div class="mini-kpi">
+              <span class="mini-kpi-label">فایل آماده</span>
+              <strong id="ov-tg-files">۰</strong>
+            </div>
+          </div>
+          <p id="ov-tg-status" class="muted-line">برنامه آماده است.</p>
+          <div class="card-actions">
+            <button type="button" class="btn primary" data-go-module="telegram">بازکردن آرشیو تلگرام</button>
+            <span id="ov-tg-resume-hint" class="inline-chip warning hidden">کار نیمه‌تمام موجود است</span>
+          </div>
+        </article>
+
+        <article class="section-card info-card source-card">
+          <div class="source-card-top">
+            <span class="section-number">۲</span>
+            <div class="source-meta">
+              <h2>استخراج و دانلود لینک از متن</h2>
+              <p>استخراج آفلاین لینک‌ها از متن نامرتب، حذف تکرار با شمارش، بررسی امن فراداده (SSRF و TLS)، انتخاب دقیق و دانلود قابل ادامه.</p>
+            </div>
+            <span id="ov-lk-badge" class="status-pill neutral">آماده</span>
+          </div>
+          <div class="mini-kpi-row">
+            <div class="mini-kpi">
+              <span class="mini-kpi-label">لینک یکتا</span>
+              <strong id="ov-lk-total">۰</strong>
+            </div>
+            <div class="mini-kpi">
+              <span class="mini-kpi-label">فایل مستقیم</span>
+              <strong id="ov-lk-direct">۰</strong>
+            </div>
+            <div class="mini-kpi">
+              <span class="mini-kpi-label">انتخاب‌شده</span>
+              <strong id="ov-lk-selected">۰</strong>
+            </div>
+          </div>
+          <p id="ov-lk-status" class="muted-line">آماده دریافت متن و استخراج لینک‌ها.</p>
+          <div class="card-actions">
+            <button type="button" class="btn primary" data-go-module="links">بازکردن استخراج لینک</button>
+            <span id="ov-lk-resume-hint" class="inline-chip warning hidden">کار نیمه‌تمام موجود است</span>
+          </div>
+        </article>
+      </section>
+
+      <section class="section-card">
+        <div class="section-heading">
+          <span class="section-number">≡</span>
+          <div class="section-heading-text">
+            <h2>وضعیت زیرساخت و امنیت</h2>
+            <p>معماری ماژولار و سازگار با Google Colab و تونل عمومی Gradio</p>
+          </div>
+          <a href="/gradio" class="btn btn-sm heading-action" target="_blank" rel="noopener">صفحه همراه Gradio ↗</a>
+        </div>
+        <div class="env-strip">
+          <div class="env-item">
+            <span>مسیر ذخیره دائمی</span>
+            <code id="ov-storage-root" class="ltr-inline">—</code>
+          </div>
+          <div class="env-item">
+            <span>محافظت شبکه</span>
+            <strong>SSRF فعال · تأیید اجباری TLS</strong>
+          </div>
+          <div class="env-item">
+            <span>موتور پایگاه داده</span>
+            <strong>SQLite (WAL) محلی + همگام‌سازی Drive</strong>
+          </div>
+          <div class="env-item">
+            <span>حفاظت اسرار</span>
+            <strong>عدم ذخیره کلیدها · سانسور Query Token</strong>
+          </div>
+        </div>
+      </section>
+
+      <section class="section-card table-card">
+        <div class="section-heading">
+          <span class="section-number">⊞</span>
+          <div class="section-heading-text">
+            <h2>پوشه‌های آرشیو ذخیره‌شده</h2>
+            <p>پوشه‌های ساخته‌شده توسط DGS در محل ذخیره دائمی — برای ادامه کار یا مشاهده گزارش باز کنید.</p>
+          </div>
+          <button type="button" id="btn-refresh-archives" class="btn btn-sm heading-action">به‌روزرسانی</button>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>نام پوشه</th>
+                <th>نوع</th>
+                <th>وضعیت</th>
+                <th>تعداد فایل</th>
+                <th>حجم کل</th>
+                <th>آخرین تغییر</th>
+                <th>اقدام</th>
+              </tr>
+            </thead>
+            <tbody id="ov-archives-body">
+              <tr><td colspan="7" class="empty-cell">هنوز پوشه آرشیوی در این مسیر ساخته نشده است.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <!-- =====================================================================
+         بخش ۲: آرشیو تلگرام (Telegram Cloud Archiver)
+         ===================================================================== -->
+    <main id="view-telegram" class="module-view">
+      <nav class="stage-strip" aria-label="مراحل آرشیو تلگرام">
+        <div class="stage-pill active" data-tg-stage="1"><b>۱</b> احراز هویت</div>
+        <div class="stage-pill" data-tg-stage="2"><b>۲</b> تحلیل کانال</div>
+        <div class="stage-pill" data-tg-stage="3"><b>۳</b> فیلتر و آرشیو</div>
+      </nav>
+
+      <div id="tg-notice" class="notice info" role="status" aria-live="polite">
+        برنامه آماده است. اطلاعات اتصال تلگرام را وارد کنید.
+      </div>
+
+      <div class="subtab-nav" role="tablist" aria-label="تب‌های آرشیو تلگرام">
+        <button type="button" class="subtab-btn selected" role="tab" data-tg-tab="dashboard" aria-selected="true">داشبورد</button>
+        <button type="button" class="subtab-btn" role="tab" data-tg-tab="downloads" aria-selected="false">دانلودها</button>
+        <button type="button" class="subtab-btn" role="tab" data-tg-tab="history" aria-selected="false">تاریخچه و ادامه کار</button>
+      </div>
+
+      <!-- تب ۱ تلگرام: داشبورد -->
+      <div id="tg-tab-dashboard" class="subtab-panel active">
+        <div class="workspace-grid">
+          <div class="workspace-main">
+            <!-- کارت ۱: اتصال -->
+            <section class="section-card">
+              <div class="section-heading">
+                <span class="section-number">۱</span>
+                <div class="section-heading-text">
+                  <h2>اتصال به حساب تلگرام</h2>
+                  <p>ابتدا احراز هویت را انجام دهید؛ در صورت وجود نشست معتبر در Drive ورود مجدد لازم نیست.</p>
+                </div>
+                <span id="tg-session-chip" class="inline-chip success hidden">نشست ذخیره‌شده موجود</span>
+              </div>
+
+              <div class="form-row two-col">
+                <div class="field">
+                  <label for="tg-api-id">API ID</label>
+                  <input id="tg-api-id" type="text" class="ltr" inputmode="numeric" placeholder="12345678" autocomplete="off" />
+                </div>
+                <div class="field">
+                  <label for="tg-api-hash">API HASH</label>
+                  <input id="tg-api-hash" type="password" class="ltr" placeholder="کلید my.telegram.org" autocomplete="off" />
+                </div>
+              </div>
+
+              <div class="form-row two-col">
+                <div class="field">
+                  <label for="tg-phone">شماره تلفن (با کد کشور)</label>
+                  <input id="tg-phone" type="text" class="ltr" inputmode="tel" placeholder="+989121234567" autocomplete="off" />
+                </div>
+                <div class="field">
+                  <label for="tg-folder">پوشه مقصد در Google Drive</label>
+                  <input id="tg-folder" type="text" class="ltr" value="Telegram_Archive" placeholder="Telegram_Archive" />
+                </div>
+              </div>
+
+              <div class="btn-row">
+                <button id="tg-btn-send" type="button" class="btn primary">ارسال کد ورود</button>
+                <button id="tg-btn-inspect-folder" type="button" class="btn">بررسی پوشه قبلی</button>
+                <button id="tg-btn-disconnect" type="button" class="btn muted-btn">قطع اتصال</button>
+              </div>
+            </section>
+
+            <!-- کارت ۲: تأیید هویت -->
+            <section class="section-card">
+              <div class="section-heading">
+                <span class="section-number">۲</span>
+                <div class="section-heading-text">
+                  <h2>تأیید هویت</h2>
+                  <p>کد دریافتی در تلگرام/پیامک و در صورت فعال بودن، رمز دومرحله‌ای را وارد کنید.</p>
+                </div>
+              </div>
+
+              <div class="form-row input-action">
+                <div class="field">
+                  <label for="tg-code">کد تلگرام</label>
+                  <input id="tg-code" type="text" class="numeric-fa" inputmode="numeric" pattern="[0-9۰-۹٠-٩]*" autocomplete="one-time-code" placeholder="پس از دریافت، کد ۵ یا ۶ رقمی را وارد کنید" />
+                </div>
+                <button id="tg-btn-verify-code" type="button" class="btn primary align-end" disabled>تأیید کد</button>
+              </div>
+
+              <div class="form-row input-action">
+                <div class="field">
+                  <label for="tg-password">رمز دومرحله‌ای</label>
+                  <input id="tg-password" type="password" placeholder="فقط در صورت درخواست تلگرام" disabled autocomplete="off" />
+                </div>
+                <button id="tg-btn-verify-password" type="button" class="btn primary align-end" disabled>تأیید رمز</button>
+              </div>
+            </section>
+
+            <!-- کارت ۳: انتخاب و تحلیل کانال -->
+            <section class="section-card info-card">
+              <div class="section-heading">
+                <span class="section-number">۳</span>
+                <div class="section-heading-text">
+                  <h2>انتخاب و تحلیل کانال</h2>
+                  <p>پیش از دانلود، تعداد پیام‌ها، ترکیب نوع محتوا و حجم هر پسوند بررسی می‌شود.</p>
+                </div>
+              </div>
+
+              <div class="form-row two-col">
+                <div class="field">
+                  <label for="tg-channel">نام کاربری یا لینک کانال</label>
+                  <input id="tg-channel" type="text" class="ltr" placeholder="@channel_username یا https://t.me/..." />
+                </div>
+                <div class="field">
+                  <label for="tg-scan-limit">دامنه تحلیل</label>
+                  <select id="tg-scan-limit">
+                    <option value="1000">۱٬۰۰۰ پیام آخر — سریع</option>
+                    <option value="5000">۵٬۰۰۰ پیام آخر — دقیق‌تر</option>
+                    <option value="all">همه پیام‌ها — گزارش کامل</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="btn-row">
+                <button id="tg-btn-analyze" type="button" class="btn primary" disabled>تحلیل محتوای کانال</button>
+              </div>
+
+              <div id="tg-analysis-progress-wrap" class="inline-progress hidden">
+                <div class="progress-head">
+                  <span>در حال تحلیل فراداده کانال…</span>
+                  <strong id="tg-analysis-pct">۰٪</strong>
+                </div>
+                <div class="progress-track"><div id="tg-analysis-bar" class="progress-fill info" style="width:0%"></div></div>
+              </div>
+
+              <div id="tg-analysis-summary" class="report-box info">
+                هنوز کانالی تحلیل نشده است.
+              </div>
+
+              <div class="dual-tables">
+                <div class="table-wrap-col">
+                  <div class="table-heading">
+                    <strong>ترکیب محتوای کانال</strong>
+                    <span>تعداد و سهم هر نوع محتوا</span>
+                  </div>
+                  <div class="table-scroll bordered">
+                    <table class="data-table">
+                      <thead>
+                        <tr>
+                          <th>نوع محتوا</th>
+                          <th>تعداد</th>
+                          <th>سهم</th>
+                        </tr>
+                      </thead>
+                      <tbody id="tg-type-body">
+                        <tr><td colspan="3" class="empty-cell">بدون داده</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div class="table-wrap-col wide">
+                  <div class="table-heading important">
+                    <strong>گزارش پیشرفته پسوندها</strong>
+                    <span>PDF همیشه در ردیف نخست نمایش داده می‌شود</span>
+                  </div>
+                  <div class="table-scroll bordered">
+                    <table class="data-table extension-table">
+                      <thead>
+                        <tr>
+                          <th>پسوند</th>
+                          <th>تعداد</th>
+                          <th>حجم کل</th>
+                          <th>میانگین</th>
+                          <th>سهم</th>
+                        </tr>
+                      </thead>
+                      <tbody id="tg-ext-body">
+                        <tr><td colspan="5" class="empty-cell">بدون داده</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- کارت ۴: فیلتر و اجرا -->
+            <section class="section-card">
+              <div class="section-heading">
+                <span class="section-number">۴</span>
+                <div class="section-heading-text">
+                  <h2>فیلتر و اجرای آرشیو</h2>
+                  <p>فقط فایل‌هایی دانلود می‌شوند که پسوند و حجمشان با فیلتر زیر منطبق باشد.</p>
+                </div>
+              </div>
+
+              <div class="preset-row" data-preset-target="tg">
+                <button type="button" class="btn preset-btn" data-preset="pdf">فقط PDF</button>
+                <button type="button" class="btn preset-btn" data-preset="docs">اسناد</button>
+                <button type="button" class="btn preset-btn" data-preset="images">تصاویر</button>
+                <button type="button" class="btn preset-btn" data-preset="music">موسیقی</button>
+                <button type="button" class="btn preset-btn" data-preset="video">ویدئو</button>
+                <button type="button" class="btn preset-btn" data-preset="archives">فشرده</button>
+                <button type="button" class="btn preset-btn" data-preset="all">همه پسوندها</button>
+                <button type="button" class="btn preset-btn" data-preset="clear">پاک‌کردن</button>
+              </div>
+
+              <div class="field">
+                <label>پسوندهای مجاز — پیش‌فرض: فقط PDF</label>
+                <div id="tg-ext-chips" class="extension-grid"></div>
+              </div>
+
+              <div class="field">
+                <label for="tg-custom-ext">پسوندهای سفارشی</label>
+                <input id="tg-custom-ext" type="text" class="ltr" placeholder="مثال: apk, psd, torrent" />
+                <span class="field-hint">با ویرگول یا فاصله جدا کنید؛ نوشتن نقطه اختیاری است.</span>
+              </div>
+
+              <div class="form-row three-col">
+                <div class="field">
+                  <label for="tg-min-mb">حداقل حجم (MB)</label>
+                  <input id="tg-min-mb" type="text" class="numeric-fa" inputmode="decimal" value="0" />
+                </div>
+                <div class="field">
+                  <label for="tg-max-mb">حداکثر حجم (MB)</label>
+                  <input id="tg-max-mb" type="text" class="numeric-fa" inputmode="decimal" value="20" />
+                </div>
+                <div class="field check-align">
+                  <label class="check-label">
+                    <input id="tg-unlimited" type="checkbox" />
+                    <span>بدون محدودیت حداکثر حجم</span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="btn-row">
+                <button id="tg-btn-start" type="button" class="btn primary" disabled>شروع آرشیو</button>
+                <button id="tg-btn-stop" type="button" class="btn danger-ghost" disabled>توقف امن</button>
+              </div>
+            </section>
+          </div>
+
+          <!-- سایدبار وضعیت زنده تلگرام -->
+          <aside class="workspace-side">
+            <section class="section-card status-card">
+              <div class="section-heading compact">
+                <div class="section-heading-text">
+                  <h2>وضعیت زنده</h2>
+                  <p>به‌روزرسانی خودکار هر ثانیه</p>
+                </div>
+              </div>
+
+              <div id="tg-status-text" class="live-status-box">برنامه آماده است.</div>
+
+              <div class="progress-block">
+                <div class="progress-head">
+                  <span>پیشرفت آرشیو</span>
+                  <strong id="tg-progress-pct">۰٫۰٪</strong>
+                </div>
+                <div class="progress-track">
+                  <div id="tg-progress-bar" class="progress-fill" style="width:0%"></div>
+                </div>
+              </div>
+
+              <div class="stat-grid">
+                <div class="stat-tile"><span>پیام بررسی‌شده</span><strong id="tg-stat-msgs">۰</strong></div>
+                <div class="stat-tile"><span>فایل آماده</span><strong id="tg-stat-dl">۰</strong></div>
+                <div class="stat-tile"><span>ردشده</span><strong id="tg-stat-skip">۰</strong></div>
+                <div class="stat-tile"><span>خطا</span><strong id="tg-stat-err">۰</strong></div>
+              </div>
+
+              <div id="tg-goal-box" class="report-box success">
+                <strong>هدف و پیشرفت</strong>
+                <p>پس از تحلیل کانال و شروع آرشیو، هدف اینجا نمایش داده می‌شود.</p>
+              </div>
+
+              <div class="steps-section">
+                <h3>مراحل اجرا</h3>
+                <ul id="tg-steps-list" class="steps-list"></ul>
+              </div>
+
+              <p class="security-note">🔒 API HASH، کد ورود و رمز دومرحله‌ای هرگز در فایل یا لاگ ذخیره نمی‌شوند.</p>
+            </section>
+          </aside>
+        </div>
+      </div>
+
+      <!-- تب ۲ تلگرام: دانلودها -->
+      <div id="tg-tab-downloads" class="subtab-panel">
+        <section class="section-card table-card">
+          <div class="section-heading">
+            <div class="section-heading-text">
+              <h2>گزارش زنده دانلودها</h2>
+              <p>فایل‌های جدید و فایل‌های موجود، به‌ترتیب جدیدترین نمایش داده می‌شوند.</p>
+            </div>
+            <div class="heading-actions">
+              <a id="tg-export-dl" href="/api/telegram/export/downloads" class="btn btn-sm disabled-link">خروجی download_report.jsonl</a>
+            </div>
+          </div>
+          <div class="table-scroll bordered">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>زمان</th>
+                  <th>شناسه پیام</th>
+                  <th>وضعیت</th>
+                  <th>نوع</th>
+                  <th>پسوند</th>
+                  <th>حجم</th>
+                  <th>نام فایل</th>
+                </tr>
+              </thead>
+              <tbody id="tg-downloads-body">
+                <tr><td colspan="7" class="empty-cell">هنوز فایلی ثبت نشده است.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="filter-help">نسخه دائمی این جدول در فایل <code class="ltr-inline">download_report.jsonl</code> داخل پوشه آرشیو ذخیره می‌شود.</p>
+        </section>
+      </div>
+
+      <!-- تب ۳ تلگرام: تاریخچه و ادامه کار -->
+      <div id="tg-tab-history" class="subtab-panel">
+        <div class="history-grid">
+          <section class="section-card resume-card">
+            <div class="section-heading compact">
+              <div class="section-heading-text">
+                <h2>ادامه کار قبلی</h2>
+                <p>بازیابی خودکار پس از قطع Google Colab</p>
+              </div>
+            </div>
+            <div id="tg-resume-box" class="resume-content">کار نیمه‌تمامی در این پوشه پیدا نشد.</div>
+            <div class="btn-row">
+              <button id="tg-btn-resume" type="button" class="btn primary" disabled>ادامه کار قبلی</button>
+              <a id="tg-export-jsonl" href="/api/telegram/export/jsonl" class="btn disabled-link">دانلود messages.jsonl</a>
+            </div>
+            <p class="filter-help">نقطه ادامه هر ۲۵ پیام در Google Drive ذخیره می‌شود. پس از قطع Colab، همان پوشه را انتخاب و احراز هویت کنید.</p>
+          </section>
+
+          <section class="section-card table-card">
+            <div class="section-heading compact">
+              <div class="section-heading-text">
+                <h2>تاریخچه اجراها</h2>
+                <p>شروع، توقف، ادامه و تکمیل هر اجرا</p>
+              </div>
+            </div>
+            <div class="table-scroll bordered">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>زمان</th>
+                    <th>رویداد</th>
+                    <th>کانال</th>
+                    <th>درصد</th>
+                    <th>پیام</th>
+                    <th>فایل</th>
+                    <th>خطا</th>
+                    <th>توضیح</th>
+                  </tr>
+                </thead>
+                <tbody id="tg-history-body">
+                  <tr><td colspan="8" class="empty-cell">هنوز سابقه‌ای ثبت نشده است.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+
+        <section class="section-card log-card">
+          <div class="section-heading compact">
+            <div class="section-heading-text">
+              <h2>گزارش فنی</h2>
+              <p>جزئیات فنی و خطاهای احتمالی اجرای جاری (ساعت رسمی تهران)</p>
+            </div>
+          </div>
+          <pre id="tg-log-box" class="terminal-box" dir="ltr"></pre>
+        </section>
+      </div>
+    </main>
+
+    <!-- =====================================================================
+         بخش ۳: استخراج و دانلود لینک (Smart Link Extractor & Downloader)
+         ===================================================================== -->
+    <main id="view-links" class="module-view">
+      <nav class="stage-strip" aria-label="مراحل استخراج و دانلود لینک">
+        <div class="stage-pill active" data-lk-stage="1"><b>۱</b> استخراج آفلاین</div>
+        <div class="stage-pill" data-lk-stage="2"><b>۲</b> تحلیل و فیلتر</div>
+        <div class="stage-pill" data-lk-stage="3"><b>۳</b> انتخاب و دانلود</div>
+      </nav>
+
+      <div id="lk-notice" class="notice info" role="status" aria-live="polite">
+        متن نامرتب حاوی لینک‌ها را وارد کنید و دکمه «استخراج لینک‌ها» را بزنید (کاملاً آفلاین و سریع).
+      </div>
+
+      <div class="subtab-nav" role="tablist" aria-label="تب‌های استخراج و دانلود لینک">
+        <button type="button" class="subtab-btn selected" role="tab" data-lk-tab="analyze" aria-selected="true">تحلیل و انتخاب</button>
+        <button type="button" class="subtab-btn" role="tab" data-lk-tab="downloads" aria-selected="false">دانلودها</button>
+        <button type="button" class="subtab-btn" role="tab" data-lk-tab="history" aria-selected="false">تاریخچه و ادامه کار</button>
+      </div>
+
+      <!-- تب ۱ لینک: تحلیل و انتخاب -->
+      <div id="lk-tab-analyze" class="subtab-panel active">
+        <div class="workspace-grid">
+          <div class="workspace-main">
+            <!-- کارت ۱: ورود متن و استخراج -->
+            <section id="lk-dropzone" class="section-card">
+              <div class="section-heading">
+                <span class="section-number">۱</span>
+                <div class="section-heading-text">
+                  <h2>ورود متن نامرتب و استخراج لینک‌ها</h2>
+                  <p>پشتیبانی از Markdown، تگ HTML، <code class="ltr-inline">&amp;amp;</code>، علائم نگارشی فارسی، پرانتز متعادل و حذف تکراری‌ها بدون مصرف شبکه.</p>
+                </div>
+              </div>
+
+              <div class="form-row input-action">
+                <div class="field">
+                  <label for="lk-folder">پوشه مقصد در Google Drive / محل ذخیره</label>
+                  <input id="lk-folder" type="text" class="ltr" value="Link_Archive" placeholder="Link_Archive" />
+                </div>
+                <button id="lk-btn-load-folder" type="button" class="btn align-end">بارگذاری پوشه</button>
+              </div>
+
+              <div class="field">
+                <div class="label-row">
+                  <label for="lk-input-text">متن حاوی لینک‌ها (یا فایل متنی را روی این کارت بکشید)</label>
+                  <div class="label-tools">
+                    <label class="btn btn-xs file-btn">
+                      بارگذاری فایل
+                      <input id="lk-file-input" type="file" accept=".txt,.md,.html,.htm,.csv,.json,.jsonl,.log,.xml" hidden />
+                    </label>
+                    <button id="lk-btn-sample" type="button" class="btn btn-xs">درج متن نمونه</button>
+                  </div>
+                </div>
+                <textarea id="lk-input-text" rows="6" placeholder="متن فارسی/انگلیسی، پیام فورواردی تلگرام، Markdown مثل [گزارش](https://example.com/report.pdf)، HTML مثل href=&quot;https://example.com/dl?a=1&amp;amp;b=2&quot; یا لینک‌های خام را اینجا بچسبانید…"></textarea>
+              </div>
+
+              <div class="btn-row spread">
+                <div class="btn-row-group">
+                  <button id="lk-btn-extract" type="button" class="btn primary">استخراج لینک‌ها</button>
+                  <label class="check-label compact-check">
+                    <input id="lk-append" type="checkbox" />
+                    <span>افزودن به فهرست فعلی</span>
+                  </label>
+                </div>
+                <button id="lk-btn-clear-ask" type="button" class="btn danger-ghost">پاک‌کردن نتایج</button>
+              </div>
+
+              <!-- تأیید درون‌خطی (بدون Modal!) -->
+              <div id="lk-clear-confirm" class="inline-confirm hidden" role="region" aria-label="تأیید پاک‌کردن نتایج">
+                <div class="inline-confirm-text">
+                  <strong>پاک‌کردن فهرست لینک‌ها و وضعیت تحلیل؟</strong>
+                  <label class="check-label compact-check">
+                    <input id="lk-clear-delete-files" type="checkbox" />
+                    <span>فایل‌های دانلودشده روی دیسک هم حذف شوند</span>
+                  </label>
+                </div>
+                <div class="inline-confirm-actions">
+                  <button id="lk-btn-clear-yes" type="button" class="btn danger-solid btn-sm">بله، پاک شود</button>
+                  <button id="lk-btn-clear-no" type="button" class="btn btn-sm">انصراف</button>
+                </div>
+              </div>
+
+              <div id="lk-extract-strip" class="extract-kpi-strip hidden">
+                <div><span>کل لینک خام</span><strong id="lk-ex-raw">۰</strong></div>
+                <div><span>یکتای معتبر</span><strong id="lk-ex-uniq">۰</strong></div>
+                <div><span>تکراری ادغام‌شده</span><strong id="lk-ex-dup">۰</strong></div>
+                <div><span>نامعتبر / ردشده</span><strong id="lk-ex-inv">۰</strong></div>
+              </div>
+            </section>
+
+            <!-- کارت ۲: تحلیل فراداده شبکه‌ای -->
+            <section class="section-card info-card">
+              <div class="section-heading">
+                <span class="section-number">۲</span>
+                <div class="section-heading-text">
+                  <h2>تحلیل فراداده شبکه‌ای و طبقه‌بندی</h2>
+                  <p>بررسی HEAD و Fallback خودکار به Range GET (فقط ۱ KB) برای تشخیص MIME واقعی، حجم، نام فایل فارسی و پسوند گمراه‌کننده.</p>
+                </div>
+              </div>
+
+              <div class="form-row three-col">
+                <div class="field">
+                  <label for="lk-conc">هم‌زمانی تحلیل (۱ تا ۱۰)</label>
+                  <input id="lk-conc" type="text" class="numeric-fa" inputmode="numeric" value="4" />
+                </div>
+                <div class="field">
+                  <label for="lk-timeout">زمان انتظار (ثانیه)</label>
+                  <input id="lk-timeout" type="text" class="numeric-fa" inputmode="numeric" value="15" />
+                </div>
+                <div class="field">
+                  <label for="lk-redirects">حداکثر Redirect</label>
+                  <input id="lk-redirects" type="text" class="numeric-fa" inputmode="numeric" value="8" />
+                </div>
+              </div>
+
+              <div class="btn-row">
+                <button id="lk-btn-analyze" type="button" class="btn primary" disabled>تحلیل لینک‌ها</button>
+                <button id="lk-btn-reanalyze" type="button" class="btn" disabled>تحلیل مجدد همه</button>
+                <button id="lk-btn-stop-analyze" type="button" class="btn danger-ghost" disabled>توقف تحلیل</button>
+              </div>
+
+              <div class="security-banner">
+                🛡 محافظت SSRF فعال (مسدودسازی IP خصوصی و Redirect به شبکه داخلی) · تأیید سخت‌گیرانه گواهی TLS · بدون Crawl صفحات وب
+              </div>
+
+              <div id="lk-analysis-summary" class="report-box info">
+                هنوز لینکی استخراج یا تحلیل نشده است.
+              </div>
+
+              <div class="dual-tables">
+                <div class="table-wrap-col">
+                  <div class="table-heading">
+                    <strong>دسته‌بندی وضعیت‌ها</strong>
+                    <span>برای فیلتر جدول روی هر ردیف کلیک کنید</span>
+                  </div>
+                  <div class="table-scroll bordered">
+                    <table class="data-table clickable-rows">
+                      <thead>
+                        <tr>
+                          <th>وضعیت</th>
+                          <th>تعداد</th>
+                          <th>سهم</th>
+                        </tr>
+                      </thead>
+                      <tbody id="lk-status-body">
+                        <tr><td colspan="3" class="empty-cell">بدون داده</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div class="table-wrap-col wide">
+                  <div class="table-heading important">
+                    <strong>گزارش پیشرفته پسوندها</strong>
+                    <span>PDF همیشه در ردیف نخست نمایش داده می‌شود</span>
+                  </div>
+                  <div class="table-scroll bordered">
+                    <table class="data-table extension-table clickable-rows">
+                      <thead>
+                        <tr>
+                          <th>پسوند</th>
+                          <th>تعداد</th>
+                          <th>حجم کل</th>
+                          <th>میانگین</th>
+                          <th>سهم</th>
+                        </tr>
+                      </thead>
+                      <tbody id="lk-ext-body">
+                        <tr><td colspan="5" class="empty-cell">بدون داده</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- کارت ۳: فیلتر فرمت و بازه حجم -->
+            <section class="section-card">
+              <div class="section-heading">
+                <span class="section-number">۳</span>
+                <div class="section-heading-text">
+                  <h2>فیلتر فرمت‌ها و محدوده حجم</h2>
+                  <p>فرمت‌ها و بازه حجم دلخواه را انتخاب و روی چک‌باکس‌های جدول اعمال کنید (انتخاب دستی نیز حفظ می‌شود).</p>
+                </div>
+              </div>
+
+              <div class="preset-row" data-preset-target="lk">
+                <button type="button" class="btn preset-btn" data-preset="pdf">فقط PDF</button>
+                <button type="button" class="btn preset-btn" data-preset="docs">اسناد</button>
+                <button type="button" class="btn preset-btn" data-preset="images">تصاویر</button>
+                <button type="button" class="btn preset-btn" data-preset="music">موسیقی</button>
+                <button type="button" class="btn preset-btn" data-preset="video">ویدئو</button>
+                <button type="button" class="btn preset-btn" data-preset="archives">فشرده</button>
+                <button type="button" class="btn preset-btn" data-preset="all">همه (*)</button>
+                <button type="button" class="btn preset-btn" data-preset="clear">پاک‌کردن</button>
+              </div>
+
+              <div class="field">
+                <label>پسوندهای مجاز — پسوندهای کشف‌شده جدید خودکار اضافه می‌شوند</label>
+                <div id="lk-ext-chips" class="extension-grid"></div>
+              </div>
+
+              <div class="field">
+                <label for="lk-custom-ext">پسوندهای سفارشی</label>
+                <input id="lk-custom-ext" type="text" class="ltr" placeholder="مثال: parquet, apk, sqlite3" />
+              </div>
+
+              <div class="form-row three-col">
+                <div class="field">
+                  <label for="lk-min-mb">حداقل حجم (MB)</label>
+                  <input id="lk-min-mb" type="text" class="numeric-fa" inputmode="decimal" value="0" />
+                </div>
+                <div class="field">
+                  <label for="lk-max-mb">حداکثر حجم (MB)</label>
+                  <input id="lk-max-mb" type="text" class="numeric-fa" inputmode="decimal" value="50" />
+                </div>
+                <div class="field check-align">
+                  <label class="check-label">
+                    <input id="lk-unlimited" type="checkbox" />
+                    <span>بدون محدودیت حداکثر حجم</span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="check-row">
+                <label class="check-label">
+                  <input id="lk-include-unknown" type="checkbox" checked />
+                  <span>شامل فایل‌های با حجم نامشخص (Chunked / بدون Content-Length)</span>
+                </label>
+                <label class="check-label">
+                  <input id="lk-direct-only" type="checkbox" checked />
+                  <span>فقط فایل‌های قابل دانلود مستقیم (نادیده‌گرفتن صفحات HTML)</span>
+                </label>
+              </div>
+
+              <div class="btn-row">
+                <button id="lk-btn-apply-filter" type="button" class="btn primary">اعمال فیلتر روی انتخاب‌ها</button>
+              </div>
+            </section>
+
+            <!-- کارت ۴: جدول انتخاب و دانلود -->
+            <section class="section-card accent-card table-card">
+              <div class="section-heading">
+                <span class="section-number">۴</span>
+                <div class="section-heading-text">
+                  <h2>انتخاب لینک‌ها و شروع دانلود</h2>
+                  <p>انتخاب‌های شما در SQLite ذخیره می‌شود و با به‌روزرسانی خودکار (Timer) هرگز از بین نمی‌رود.</p>
+                </div>
+                <div class="heading-actions">
+                  <a href="/api/links/export/csv" class="btn btn-xs">خروجی CSV</a>
+                  <a href="/api/links/export/json" class="btn btn-xs">خروجی JSON</a>
+                </div>
+              </div>
+
+              <div class="table-toolbar">
+                <input id="lk-search" type="search" placeholder="جستجو در دامنه، نام فایل، MIME یا خطا…" />
+                <select id="lk-status-filter" aria-label="فیلتر وضعیت">
+                  <option value="all">همه وضعیت‌ها</option>
+                  <option value="direct">فایل مستقیم</option>
+                  <option value="webpage">صفحه وب / غیرمستقیم</option>
+                  <option value="pending">در انتظار تحلیل</option>
+                  <option value="issues">دارای خطا / محدودیت</option>
+                  <option value="auth_required">نیازمند ورود (۴۰۱/۴۰۳)</option>
+                  <option value="expired">یافت نشد / منقضی</option>
+                  <option value="rate_limited">محدودیت نرخ (۴۲۹)</option>
+                  <option value="blocked_ssrf">مسدود (SSRF)</option>
+                  <option value="tls_error">خطای TLS</option>
+                </select>
+                <select id="lk-ext-filter" aria-label="فیلتر پسوند">
+                  <option value="all">همه پسوندها</option>
+                  <option value=".pdf">.PDF</option>
+                </select>
+                <label class="check-label compact-check">
+                  <input id="lk-only-selected" type="checkbox" />
+                  <span>فقط انتخاب‌شده‌ها</span>
+                </label>
+              </div>
+
+              <div class="selection-bar">
+                <div id="lk-selection-summary" class="selection-pill">۰ لینک انتخاب‌شده · حجم شناخته‌شده: ۰ B</div>
+                <div class="btn-row-group">
+                  <button id="lk-sel-direct" type="button" class="btn btn-xs">انتخاب مستقیم‌ها</button>
+                  <button id="lk-sel-all" type="button" class="btn btn-xs">انتخاب همه</button>
+                  <button id="lk-sel-none" type="button" class="btn btn-xs">لغو همه</button>
+                </div>
+              </div>
+
+              <div class="table-scroll bordered links-table-scroll">
+                <table class="data-table links-table">
+                  <thead>
+                    <tr>
+                      <th class="col-check">
+                        <input id="lk-check-page" type="checkbox" title="انتخاب/لغو ردیف‌های این صفحه" aria-label="انتخاب این صفحه" />
+                      </th>
+                      <th>#</th>
+                      <th>وضعیت</th>
+                      <th>پسوند</th>
+                      <th>نام فایل</th>
+                      <th>حجم</th>
+                      <th>دامنه</th>
+                      <th>MIME</th>
+                      <th>تکرار</th>
+                      <th>HTTP</th>
+                      <th>نشانی (سانسورشده) و توضیح</th>
+                    </tr>
+                  </thead>
+                  <tbody id="lk-links-body">
+                    <tr><td colspan="11" class="empty-cell">هنوز لینکی استخراج نشده است.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <div id="lk-pagination" class="pagination-bar hidden">
+                <button id="lk-page-prev" type="button" class="btn btn-xs">صفحه قبل</button>
+                <span id="lk-page-info">صفحه ۱ از ۱</span>
+                <button id="lk-page-next" type="button" class="btn btn-xs">صفحه بعد</button>
+              </div>
+
+              <div class="download-footer">
+                <div class="field inline-field">
+                  <label for="lk-dl-conc">هم‌زمانی دانلود</label>
+                  <input id="lk-dl-conc" type="text" class="numeric-fa" inputmode="numeric" value="3" />
+                </div>
+                <div class="btn-row-group">
+                  <button id="lk-btn-download" type="button" class="btn primary" disabled>شروع دانلود انتخاب‌شده‌ها</button>
+                  <button id="lk-btn-stop-dl" type="button" class="btn danger-ghost" disabled>توقف امن</button>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <!-- سایدبار وضعیت زنده لینک -->
+          <aside class="workspace-side">
+            <section class="section-card status-card">
+              <div class="section-heading compact">
+                <div class="section-heading-text">
+                  <h2>وضعیت زنده</h2>
+                  <p>به‌روزرسانی خودکار بدون پاک‌شدن انتخاب‌ها</p>
+                </div>
+              </div>
+
+              <div id="lk-status-text" class="live-status-box">آماده دریافت متن و استخراج لینک‌ها.</div>
+
+              <div class="progress-block">
+                <div class="progress-head">
+                  <span id="lk-progress-label">پیشرفت عملیات</span>
+                  <strong id="lk-progress-pct">۰٫۰٪</strong>
+                </div>
+                <div class="progress-track">
+                  <div id="lk-progress-bar" class="progress-fill" style="width:0%"></div>
+                </div>
+                <div id="lk-current-file" class="current-file hidden"></div>
+              </div>
+
+              <div class="stat-grid">
+                <div class="stat-tile"><span>لینک یکتا</span><strong id="lk-stat-uniq">۰</strong></div>
+                <div class="stat-tile"><span>فایل مستقیم</span><strong id="lk-stat-direct">۰</strong></div>
+                <div class="stat-tile"><span>انتخاب‌شده</span><strong id="lk-stat-sel">۰</strong></div>
+                <div class="stat-tile"><span>خطا / محدود</span><strong id="lk-stat-err">۰</strong></div>
+              </div>
+
+              <div id="lk-dl-goal-box" class="report-box success">
+                <strong>خلاصه اجرا</strong>
+                <p id="lk-dl-goal-text">دانلودشده: ۰ · موجود: ۰ · ردشده: ۰ · دریافت‌شده: ۰ B</p>
+              </div>
+
+              <div class="steps-section">
+                <h3>مراحل اجرا</h3>
+                <ul id="lk-steps-list" class="steps-list"></ul>
+              </div>
+
+              <p class="security-note">🔒 Query Tokenها و امضاهای حساس در لاگ، جدول و خروجی‌ها به‌صورت خودکار سانسور می‌شوند.</p>
+            </section>
+          </aside>
+        </div>
+      </div>
+
+      <!-- تب ۲ لینک: دانلودها -->
+      <div id="lk-tab-downloads" class="subtab-panel">
+        <section class="section-card table-card">
+          <div class="section-heading">
+            <div class="section-heading-text">
+              <h2>گزارش زنده دانلودها</h2>
+              <p>فایل‌های دانلودشده، ادامه‌یافته (Resumed)، موجود و ردشده با جزئیات کامل.</p>
+            </div>
+            <div class="heading-actions">
+              <a id="lk-export-dl" href="/api/links/export/downloads" class="btn btn-sm disabled-link">خروجی download_report.jsonl</a>
+            </div>
+          </div>
+          <div class="table-scroll bordered">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>زمان</th>
+                  <th>شناسه</th>
+                  <th>وضعیت</th>
+                  <th>پسوند</th>
+                  <th>حجم</th>
+                  <th>نام فایل</th>
+                  <th>دامنه</th>
+                  <th>توضیح / خطا</th>
+                </tr>
+              </thead>
+              <tbody id="lk-downloads-body">
+                <tr><td colspan="8" class="empty-cell">هنوز دانلودی ثبت نشده است.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="filter-help">فایل‌های ناقص با پسوند <code class="ltr-inline">.part</code> نگهداری می‌شوند و در صورت پشتیبانی سرور از <code class="ltr-inline">Range</code> از ادامه دریافت می‌شوند.</p>
+        </section>
+      </div>
+
+      <!-- تب ۳ لینک: تاریخچه و ادامه کار -->
+      <div id="lk-tab-history" class="subtab-panel">
+        <div class="history-grid">
+          <section class="section-card resume-card">
+            <div class="section-heading compact">
+              <div class="section-heading-text">
+                <h2>ادامه کار قبلی</h2>
+                <p>بازیابی خودکار پس از قطع یا Restart شدن Colab</p>
+              </div>
+            </div>
+            <div id="lk-resume-box" class="resume-content">کار نیمه‌تمامی در این پوشه پیدا نشد.</div>
+            <div class="btn-row">
+              <button id="lk-btn-resume" type="button" class="btn primary" disabled>ادامه کار قبلی</button>
+            </div>
+            <p class="filter-help">وضعیت و پایگاه داده SQLite به‌طور منظم در پوشه Google Drive همگام‌سازی می‌شوند تا قطع Colab باعث از دست رفتن پیشرفت نشود.</p>
+          </section>
+
+          <section class="section-card table-card">
+            <div class="section-heading compact">
+              <div class="section-heading-text">
+                <h2>تاریخچه اجراها</h2>
+                <p>سابقه استخراج، تحلیل، دانلود و توقف‌ها</p>
+              </div>
+            </div>
+            <div class="table-scroll bordered">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>زمان</th>
+                    <th>رویداد</th>
+                    <th>بخش</th>
+                    <th>درصد</th>
+                    <th>پیشرفت</th>
+                    <th>آماده</th>
+                    <th>خطا</th>
+                    <th>توضیح</th>
+                  </tr>
+                </thead>
+                <tbody id="lk-history-body">
+                  <tr><td colspan="8" class="empty-cell">هنوز سابقه‌ای ثبت نشده است.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+
+        <section class="section-card log-card">
+          <div class="section-heading compact">
+            <div class="section-heading-text">
+              <h2>گزارش فنی (سانسورشده)</h2>
+              <p>هیچ Token یا Secret حساسی در این گزارش نمایش داده نمی‌شود.</p>
+            </div>
+          </div>
+          <pre id="lk-log-box" class="terminal-box" dir="ltr"></pre>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
