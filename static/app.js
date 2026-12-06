@@ -65,6 +65,7 @@
     tgSendingCode: false,
     pxBusy: false,
     pxState: null,
+    storageRoot: '',
     pollInFlight: false,
     searchDebounce: null,
   };
@@ -557,6 +558,7 @@
       btn.addEventListener('click', async () => {
         const folder = btn.dataset.openTg;
         $('tg-folder').value = folder;
+        updateFolderPathPreviews();
         switchModule('telegram');
         try {
           const res = await apiFetch('/api/telegram/folder', { method: 'POST', body: { folder_name: folder } });
@@ -573,6 +575,7 @@
       btn.addEventListener('click', async () => {
         const folder = btn.dataset.openLk;
         $('lk-folder').value = folder;
+        updateFolderPathPreviews();
         switchModule('links');
         try {
           const res = await apiFetch('/api/links/folder', { method: 'POST', body: { folder_name: folder } });
@@ -1897,6 +1900,40 @@
     });
   }
 
+  function updateFolderPathPreviews() {
+    const rawRoot = (state.storageRoot || '4-DGS(Data-Gathering-System)').replace(/\/+$/, '');
+    const prettyRoot = rawRoot.includes('/MyDrive/')
+      ? rawRoot.slice(rawRoot.indexOf('MyDrive/'))
+      : rawRoot.endsWith('/MyDrive')
+        ? 'MyDrive'
+        : rawRoot;
+    const rootName = prettyRoot.split('/').pop() || '4-DGS(Data-Gathering-System)';
+
+    const cleanSub = (val, fallback) => {
+      let s = String(val || '').trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+      const low = s.toLowerCase();
+      for (const p of [`${rootName}/`, '4-DGS(Data-Gathering-System)/']) {
+        if (low.startsWith(p.toLowerCase())) {
+          s = s.slice(p.length).replace(/^\/+/, '');
+          break;
+        }
+      }
+      if (!s || s.toLowerCase() === rootName.toLowerCase()) return fallback;
+      return s;
+    };
+
+    const tgEl = $('tg-folder-fullpath');
+    const tgIn = $('tg-folder');
+    if (tgEl && tgIn) {
+      tgEl.textContent = `${prettyRoot}/${cleanSub(tgIn.value, 'Telegram_Archive')}`;
+    }
+    const lkEl = $('lk-folder-fullpath');
+    const lkIn = $('lk-folder');
+    if (lkEl && lkIn) {
+      lkEl.textContent = `${prettyRoot}/${cleanSub(lkIn.value, 'Link_Archive')}`;
+    }
+  }
+
   function bindProxyEvents() {
     const uriInput = $('px-uri-input');
     const revealBtn = $('px-btn-reveal');
@@ -2159,6 +2196,8 @@
     bindTelegramEvents();
     bindLinksEvents();
     bindProxyEvents();
+    $('tg-folder').addEventListener('input', updateFolderPathPreviews);
+    $('lk-folder').addEventListener('input', updateFolderPathPreviews);
 
     // بارگذاری اولیه اطلاعات کلی
     try {
@@ -2167,6 +2206,7 @@
       badge.textContent = ov.drive_mounted ? `☁ ${ov.storage_label}` : `💾 ${ov.storage_label}`;
       badge.classList.toggle('drive-on', Boolean(ov.drive_mounted));
       badge.title = ov.storage_root || '';
+      state.storageRoot = ov.storage_root || '';
       $('ov-storage-root').textContent = ov.storage_root || '—';
       if (ov.diagnostics && ov.diagnostics.display_path) {
         $('ov-diag-path').textContent = ov.diagnostics.display_path;
@@ -2174,6 +2214,7 @@
 
       if (ov.telegram && ov.telegram.folder_name) $('tg-folder').value = ov.telegram.folder_name;
       if (ov.links && ov.links.folder_name) $('lk-folder').value = ov.links.folder_name;
+      updateFolderPathPreviews();
 
       renderArchivesTable(ov.archives || []);
       updateOverviewCards(ov.telegram, ov.links);

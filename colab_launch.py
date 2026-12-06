@@ -50,8 +50,31 @@ def ensure_dependencies() -> None:
         print("[DGS] وابستگی‌ها با موفقیت نصب شدند.", flush=True)
 
 
+def _purge_cached_project_modules() -> None:
+    """
+    در Google Colab وقتی کاربر بدون Restart Runtime دستور %run colab_launch.py را
+    پس از git clone جدید اجرا می‌کند، IPython ماژول‌های قبلی app و dgs.* را در
+    sys.modules کش نگه می‌دارد. پاک‌سازی آن‌ها تضمین می‌کند همیشه کد تازه اجرا شود.
+    """
+    repo_str = str(REPO_DIR.resolve())
+    sys.path[:] = [p for p in sys.path if p != repo_str]
+    sys.path.insert(0, repo_str)
+
+    stale = [
+        name
+        for name in list(sys.modules.keys())
+        if name == "app" or name == "dgs" or name.startswith("dgs.")
+    ]
+    for name in stale:
+        sys.modules.pop(name, None)
+    importlib.invalidate_caches()
+    if stale:
+        print(f"[DGS] بازخوانی {len(stale)} ماژول تازه از مخزن (بدون نیاز به Restart Runtime).", flush=True)
+
+
 def run() -> None:
     ensure_dependencies()
+    _purge_cached_project_modules()
     from app import launch_server
 
     launch_server(

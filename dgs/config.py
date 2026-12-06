@@ -24,6 +24,28 @@ def _get_default_subfolder() -> str:
     return cleaned
 
 
+def strip_storage_root_prefix(folder_name: str | None, storage_root: Path) -> str:
+    """اگر کاربر سهواً نام پوشه والد (مثل 4-DGS(Data-Gathering-System)/Link_Archive) را وارد کرد، پیشوند تکراری را برمی‌دارد."""
+    text = (folder_name or "").strip().replace("\\", "/").strip("/")
+    if not text:
+        return ""
+    root_name = storage_root.name
+    candidates = [
+        f"/content/drive/MyDrive/{root_name}/".strip("/"),
+        f"MyDrive/{root_name}/",
+        f"{root_name}/",
+        f"{DEFAULT_STORAGE_SUBFOLDER}/",
+    ]
+    for pref in candidates:
+        if text.lower().startswith(pref.lower()):
+            rest = text[len(pref):].strip("/")
+            if rest:
+                return rest
+    if text.lower() in {root_name.lower(), DEFAULT_STORAGE_SUBFOLDER.lower()}:
+        return ""
+    return text
+
+
 def is_colab_environment() -> bool:
     """بررسی اجرای برنامه داخل Google Colab."""
     if os.environ.get("COLAB_RELEASE_TAG") or os.environ.get("COLAB_GPU"):
@@ -112,7 +134,7 @@ def init_storage_config(auto_mount_drive: bool = True) -> StorageConfig:
         local_work_root = (
             Path(custom_work).expanduser().resolve()
             if custom_work
-            else Path("/content/dgs_work")
+            else ((Path("/content/dgs_work") / subfolder) if subfolder else Path("/content/dgs_work"))
         )
     else:
         base_local = REPO_ROOT / "data"
@@ -156,4 +178,14 @@ def init_storage_config(auto_mount_drive: bool = True) -> StorageConfig:
         session_drive_file=session_drive_file,
     )
     cfg.restore_telegram_session()
+    # اگر نشست تلگرام از اجرای قبلی در همین نشست Colab روی دیسک محلی موجود بود، داخل 4-DGS ذخیره شود
+    if (
+        cfg.session_local_file.exists()
+        and cfg.session_local_file.stat().st_size > 0
+        and not cfg.session_drive_file.exists()
+    ):
+        try:
+            cfg.sync_telegram_session()
+        except OSError:
+            pass
     return cfg

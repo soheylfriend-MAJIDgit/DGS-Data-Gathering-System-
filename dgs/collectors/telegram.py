@@ -23,7 +23,7 @@ from concurrent.futures import TimeoutError as FutureTimeoutError
 from pathlib import Path
 from typing import Any
 
-from dgs.config import StorageConfig
+from dgs.config import StorageConfig, strip_storage_root_prefix
 from dgs.utils import (
     ascii_digits,
     fa_digits,
@@ -451,7 +451,8 @@ class TelegramArchiver:
     # ---------- ذخیره‌سازی ----------
 
     def _bind_paths(self, folder_name: str, create: bool = True) -> None:
-        cleaned = safe_folder_name(folder_name, fallback="Telegram_Archive")
+        stripped = strip_storage_root_prefix(folder_name, self.config.storage_root)
+        cleaned = safe_folder_name(stripped, fallback="Telegram_Archive")
         self.folder_name = cleaned
         self.base = self.config.storage_root / cleaned
         self.media_dir = self.base / "media"

@@ -1899,6 +1899,31 @@ textarea::placeholder {
   color: var(--text-dim);
 }
 
+.folder-path-preview {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+
+.folder-path-preview code {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  border: 1px solid var(--border);
+  padding: 1px 7px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.folder-path-preview.lk-path-row {
+  margin-top: -6px;
+  margin-bottom: 12px;
+}
+
 .ltr-text {
   direction: ltr;
   text-align: left;

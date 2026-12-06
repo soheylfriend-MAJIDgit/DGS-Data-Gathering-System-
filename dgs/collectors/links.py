@@ -34,7 +34,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from dgs.config import StorageConfig
+from dgs.config import StorageConfig, strip_storage_root_prefix
 from dgs.extractor import extract_links_from_text
 from dgs.security import DNSResolutionError, SSRFBlockedError, validate_public_url
 from dgs.utils import (
@@ -295,7 +295,10 @@ class LinkCollector:
             return None, "direct", ""
         label = ""
         try:
-            label = str(self.proxy_manager.active_label() or "")
+            if hasattr(self.proxy_manager, "active_log_label"):
+                label = str(self.proxy_manager.active_log_label() or "")
+            else:
+                label = str(self.proxy_manager.active_label() or "")
         except Exception:
             label = ""
         return proxy_url, "proxy", label
@@ -418,7 +421,8 @@ class LinkCollector:
         if self.is_busy():
             raise RuntimeError("در حین تحلیل یا دانلود نمی‌توان پوشه مقصد را تغییر داد.")
 
-        cleaned = safe_folder_name(folder_name, fallback="Link_Archive")
+        stripped = strip_storage_root_prefix(folder_name, self.config.storage_root)
+        cleaned = safe_folder_name(stripped, fallback="Link_Archive")
         base = self.config.storage_root / cleaned
         drive_db = base / "links_collector.sqlite3"
         state_file = base / "link_collector_state.json"

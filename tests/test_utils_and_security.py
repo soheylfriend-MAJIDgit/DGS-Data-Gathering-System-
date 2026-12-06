@@ -183,3 +183,21 @@ def test_default_storage_folder_and_diagnostics_hint(tmp_path, monkeypatch):
     c_cfg = cfg_mod.init_storage_config(auto_mount_drive=False)
     assert c_cfg.storage_root == Path(custom).resolve()
 
+    # حذف پیشوند تکراری پوشه والد تا پوشه تودرتو ساخته نشود
+    assert cfg_mod.strip_storage_root_prefix("4-DGS(Data-Gathering-System)/Link_Archive", fake_drive_root) == "Link_Archive"
+    assert cfg_mod.strip_storage_root_prefix("MyDrive/4-DGS(Data-Gathering-System)/Custom", fake_drive_root) == "Custom"
+    assert cfg_mod.strip_storage_root_prefix("4-DGS(Data-Gathering-System)", fake_drive_root) == ""
+    assert cfg_mod.strip_storage_root_prefix("Link_Archive", fake_drive_root) == "Link_Archive"
+
+    # اطمینان از عدم نشت IP و SNI پروکسی در فایل لاگ Drive
+    from dgs.proxy import parse_vless_uri
+    pv = parse_vless_uri(
+        "vless://11111111-2222-4333-8444-555555555555@93.184.216.34:8443"
+        "?encryption=none&security=tls&sni=private-sub.example.workers.dev&type=ws&path=/"
+    )
+    log_lbl = pv.safe_log_label()
+    assert log_lbl == "VLESS (WS+TLS)"
+    assert "93.184.216.34" not in log_lbl
+    assert "private-sub.example.workers.dev" not in log_lbl
+
+

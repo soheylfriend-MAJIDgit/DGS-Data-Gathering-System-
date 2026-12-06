@@ -237,6 +237,10 @@ class ParsedVless:
         sni_part = f" · sni={self.sni}" if self.sni else ""
         return f"VLESS ({self.network.upper()}+{self.security.upper()}) {self.address}:{self.port}{sni_part}"
 
+    def safe_log_label(self) -> str:
+        """برچسب کاملاً ناشناس برای فایل‌های لاگ Drive (بدون IP، SNI یا UUID)."""
+        return f"VLESS ({self.network.upper()}+{self.security.upper()})"
+
 
 @dataclass(frozen=True)
 class ParsedStandardProxy:
@@ -261,6 +265,10 @@ class ParsedStandardProxy:
     def safe_label(self) -> str:
         auth_txt = " (احراز هویت)" if self.has_auth else ""
         return f"{self.scheme.upper()} {self.host}:{self.port}{auth_txt}"
+
+    def safe_log_label(self) -> str:
+        """برچسب کاملاً ناشناس برای فایل‌های لاگ Drive (بدون آدرس یا رمز)."""
+        return f"{self.scheme.upper()} proxy"
 
 
 def parse_vless_uri(raw_uri: str) -> ParsedVless:
@@ -575,6 +583,10 @@ class ProxyManager:
                 return p
         if self._managed_xray_path.exists() and self._managed_xray_path.is_file():
             return self._managed_xray_path
+        if self.config.in_colab:
+            legacy_bin = Path("/content/dgs_work/bin/xray")
+            if legacy_bin.exists() and legacy_bin.is_file():
+                return legacy_bin
         found = shutil.which("xray")
         if found:
             return Path(found)
@@ -842,7 +854,7 @@ class ProxyManager:
             detail = f" ({tail})" if tail else ""
             raise RuntimeError(redact_text_secrets(f"هسته Xray روی درگاه محلی بالا نیامد{detail}."))
 
-        self._log(f"Xray started on 127.0.0.1:{http_port} -> {parsed.safe_label()}", "OK")
+        self._log(f"Xray started on 127.0.0.1:{http_port} -> {parsed.safe_log_label()}", "OK")
 
     # ---------- عملیات اصلی عمومی ----------
 
@@ -870,7 +882,7 @@ class ProxyManager:
             )
             self._status_text = f"کانفیگ ذخیره شد (خاموش): {parsed.safe_label()}{note_tls}"
 
-        self._log(f"Proxy configured in memory: {parsed.safe_label()}", "INFO")
+        self._log(f"Proxy configured in memory: {parsed.safe_log_label()}", "INFO")
 
         if enable or was_enabled:
             return self.set_enabled(True, apply_to_links=apply_to_links, auto_install_xray=auto_install_xray)
@@ -935,7 +947,7 @@ class ProxyManager:
             scope_txt = "فعال برای تحلیل و دانلود لینک‌ها" if self._apply_to_links else "روشن (اعمال روی لینک‌ها غیرفعال)"
             self._status_text = f"پروکسی فعال است — {parsed.safe_label()} ({scope_txt})."
 
-        self._log(f"Proxy enabled: {parsed.safe_label()} (apply_to_links={self._apply_to_links})", "OK")
+        self._log(f"Proxy enabled: {parsed.safe_log_label()} (apply_to_links={self._apply_to_links})", "OK")
         return {"message": f"پروکسی فعال شد: {parsed.safe_label()}", "state": self.snapshot()}
 
     def clear_config(self) -> dict[str, Any]:
@@ -984,6 +996,12 @@ class ProxyManager:
             if self._parsed is None:
                 return ""
             return self._parsed.safe_label()
+
+    def active_log_label(self) -> str:
+        with self._lock:
+            if self._parsed is None:
+                return ""
+            return self._parsed.safe_log_label()
 
     def test_connection(
         self,
